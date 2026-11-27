@@ -79,6 +79,7 @@ class AppConfig:
     email_provider: str = "smtp"
     email_default_to_address: str = ""
     mailjet: MailjetConfig = field(default_factory=MailjetConfig)
+    public_base_url: str = ""
 
     @property
     def tzinfo(self) -> ZoneInfo:
@@ -195,6 +196,7 @@ def load_config(path: str | Path = "config.yaml", *, env: dict[str, str] | None 
         host=str(app.get("host", "127.0.0.1")),
         port=int(app.get("port", 8765)),
         napcat_webui_url=str(app.get("napcat_webui_url", "http://127.0.0.1:6099/webui")),
+        public_base_url=str(app.get("public_base_url", "")).rstrip("/"),
         napcat_webui_token=values.get("NAPCAT_WEBUI_TOKEN", ""),
         database=_resolve(config_path.parent, str(storage.get("database", "./data/qq_summary.db"))),
         raw_message_retention_days=int(storage.get("raw_message_retention_days", 14)),

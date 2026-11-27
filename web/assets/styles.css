@@ -237,6 +237,13 @@ input::placeholder { color: #8da0ab; }
 .form-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
 .form-grid label { display: grid; gap: 8px; min-width: 0; color: var(--ink-soft); font-size: 11px; font-weight: 650; }
 .form-grid label small { color: var(--muted); font: 8px/1 var(--mono); font-weight: 400; }
+.email-consent { display: grid; grid-template-columns: auto 1fr; gap: 13px; align-items: start; margin-top: 20px; padding: 17px; border: 1px solid var(--line-strong); background: var(--blue-pale); color: var(--ink-soft); cursor: pointer; }
+.email-consent input { width: 18px; min-height: 18px; margin-top: 2px; padding: 0; accent-color: var(--blue); }
+.email-consent > span { display: grid; gap: 6px; }
+.email-consent strong { color: var(--ink); font: 650 10px/1 var(--mono); letter-spacing: .07em; text-transform: uppercase; }
+.email-consent span span { font-size: 12px; line-height: 1.55; }
+.consent-note { margin: 10px 0 0; color: var(--muted); font-size: 10px; line-height: 1.55; }
+.subscription-buttons { display: flex; align-items: center; gap: 10px; }
 .form-actions, .picker-actions { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); }
 .form-actions p, .picker-actions p, .qq-login-message { margin: 0; color: var(--ink-soft); font-size: 12px; line-height: 1.45; }
 
@@ -376,6 +383,8 @@ input::placeholder { color: #8da0ab; }
   .dispatch-stamp { display: none; }
   .form-actions, .picker-actions, .qq-connect-actions { align-items: stretch; flex-direction: column; }
   .form-actions .primary-button, .picker-actions .primary-button { width: 100%; }
+  .subscription-buttons { align-items: stretch; flex-direction: column-reverse; }
+  .subscription-buttons .quiet-button, .subscription-buttons .primary-button { width: 100%; }
   .qq-auth-visual { min-height: 200px; }
   .qq-group-option { grid-template-columns: 4px minmax(0,1fr); gap: 8px 12px; padding: 13px 13px 13px 0; }
   .group-filter { grid-template-columns: 1fr; gap: 8px; }

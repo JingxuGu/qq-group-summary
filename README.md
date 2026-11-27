@@ -23,7 +23,7 @@ NapCat / QQ → OneBot → Koishi → http://127.0.0.1:8765 → Python → SQLit
 2. 打开 `http://127.0.0.1:8765/ui`。首次运行会自动生成 `config.yaml` 和带随机入口 Token 的 `.env`。
 3. 开发者在 `config.yaml` 中填写模型和已验证的 Mailjet 发件地址，在 `.env` 中填写 LLM API key、Mailjet API/Secret Key 和 `NAPCAT_WEBUI_TOKEN`。这些凭据不会发送给浏览器。
 4. 用户在 WebUI 中连接自己的 QQ；系统会同步全部群组，并按连接后观测到的最近消息时间排序。用户选择需要总结的群并指定 Course、Academic 或 Casual 类型。
-5. 用户在 WebUI 中查看摘要与原始消息，并修改日报接收邮箱和发送时间。
+5. 用户在 WebUI 中查看摘要与原始消息；邮件只有在用户勾选默认未选中的独立同意框后才启用。
 6. 另开 PowerShell 检查服务：
 
    ```powershell
@@ -41,10 +41,12 @@ WebUI 全部使用英文，默认只允许本机访问：
 - **Dashboard**：查看消息接收、待摘要数量、群状态和邮件投递记录；
 - **Summaries**：按 course、academic、casual 浏览长期保存的阶段摘要；
 - **Messages**：搜索和分页查看 SQLite 中的原始消息；
-- **Email**：修改用户自己的收件地址和每日发送时间；
+- **Email**：明确同意或退订日报邮件，并修改收件地址和每日发送时间；
 - **Connect QQ**：直接在主站展示 QQ 登录二维码、自动检查连接状态，并在登录后选择群组；用户无需打开 NapCat 或输入管理 Token。
 
 模型、API key、邮件提供商凭据和摘要阈值仍由开发者通过 `config.yaml` 与 `.env` 管理。群组订阅和群类型由 QQ 用户在 WebUI 中管理。WebUI 不会读取或返回开发者密钥。
+
+邮件订阅会保存同意文本、版本、时间、表单来源、IP 与 User-Agent 作为审核证据。旧配置中的默认收件地址不会自动获得发送资格，升级后需要用户在 WebUI 重新明确同意。确认邮件和每封日报均包含退订入口；邮件链接先打开确认页，防止安全扫描器误退订。公开部署时必须把 `app.public_base_url` 设置为用户可以访问的 HTTPS 地址，否则邮件中的退订链接只会指向本机。
 
 ## Koishi 与真实 QQ
 

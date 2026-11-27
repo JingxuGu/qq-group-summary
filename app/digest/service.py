@@ -9,6 +9,7 @@ from app.config import AppConfig
 from app.digest.renderer import render_digest
 from app.mail.sender import MailSender
 from app.storage.database import Database
+from app.subscription import add_unsubscribe_footer, build_unsubscribe_url
 from app.summarizer.service import SummaryService
 
 
@@ -20,14 +21,21 @@ class DeliveryResult:
 
 
 class DigestService:
-    def __init__(self, database: Database, config: AppConfig, summarizer: SummaryService, mailer: MailSender):
+    def __init__(
+        self, database: Database, config: AppConfig, summarizer: SummaryService,
+        mailer: MailSender, *, public_base_url: str = "http://127.0.0.1:8765",
+    ):
         self.database = database
         self.config = config
         self.summarizer = summarizer
         self.mailer = mailer
+        self.public_base_url = public_base_url
 
     async def deliver(self, *, now: datetime | None = None) -> DeliveryResult:
         now = now or datetime.now(timezone.utc)
+        subscription = self.database.email_subscription()
+        if not subscription["active"] or not subscription["email"]:
+            return DeliveryResult(False, None, "not_subscribed")
         await self.summarizer.summarize_due_groups(now=now, force=True)
         batches, notifications = self.database.pending_digest()
         rendered = render_digest(batches, notifications)
@@ -42,12 +50,16 @@ class DigestService:
             delivery_key=delivery_key, window_start=window_start, window_end=window_end, subject=subject
         )
         try:
-            default_recipient = getattr(
-                self.config, "email_default_to_address", self.config.smtp.to_address
+            recipient = str(subscription["email"])
+            unsubscribe_token = str(subscription["unsubscribe_token"])
+            if not unsubscribe_token:
+                raise RuntimeError("active email subscription has no unsubscribe token")
+            unsubscribe_url = build_unsubscribe_url(self.public_base_url, unsubscribe_token)
+            message_text, message_html = add_unsubscribe_footer(
+                rendered.text, rendered.html, unsubscribe_url
             )
-            recipient = self.database.get_setting("subscription_email") or default_recipient
             await asyncio.to_thread(
-                self.mailer.send, subject=subject, text=rendered.text, html=rendered.html,
+                self.mailer.send, subject=subject, text=message_text, html=message_html,
                 delivery_key=delivery_key, to_address=recipient,
             )
         except Exception as exc:

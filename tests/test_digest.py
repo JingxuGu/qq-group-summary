@@ -150,12 +150,25 @@ def seed_academic_batch(db):
     )
 
 
+def activate_subscription(db, email="reader@example.com"):
+    db.activate_email_subscription(
+        email=email,
+        daily_time="22:30",
+        consent_version="test-v1",
+        consent_text="I explicitly consent to daily summary emails.",
+        ip_address="127.0.0.1",
+        user_agent="pytest",
+        source="test",
+        unsubscribe_token="test-unsubscribe-token-123456",
+    )
+
+
 @pytest.mark.asyncio
 async def test_smtp_success_marks_data_sent_and_advances_cursor(tmp_path):
     db = Database(tmp_path / "db.sqlite")
     db.migrate()
     seed_academic_batch(db)
-    db.set_setting("subscription_email", "reader@example.com")
+    activate_subscription(db)
     mailer = FakeMailer()
     service = DigestService(db, DigestConfig(), NoopSummarizer(), mailer)
     result = await service.deliver(now=datetime(2026, 8, 19, 14, 30, tzinfo=timezone.utc))
@@ -163,6 +176,8 @@ async def test_smtp_success_marks_data_sent_and_advances_cursor(tmp_path):
     assert db.get_setting("last_successful_delivery_at") == "2026-08-19T14:30:00+00:00"
     assert db.pending_digest() == ([], [])
     assert mailer.last_message["to_address"] == "reader@example.com"
+    assert "Unsubscribe:" in mailer.last_message["text"]
+    assert "test-unsubscribe-token-123456" in mailer.last_message["html"]
 
 
 @pytest.mark.asyncio
@@ -170,8 +185,22 @@ async def test_smtp_failure_keeps_data_pending_and_cursor_unchanged(tmp_path):
     db = Database(tmp_path / "db.sqlite")
     db.migrate()
     seed_academic_batch(db)
+    activate_subscription(db)
     service = DigestService(db, DigestConfig(), NoopSummarizer(), FakeMailer(RuntimeError("bad password")))
     with pytest.raises(RuntimeError, match="bad password"):
         await service.deliver(now=datetime(2026, 8, 19, 14, 30, tzinfo=timezone.utc))
     assert db.get_setting("last_successful_delivery_at") is None
+    assert len(db.pending_digest()[0]) == 1
+
+
+@pytest.mark.asyncio
+async def test_digest_is_not_sent_without_explicit_subscription(tmp_path):
+    db = Database(tmp_path / "db.sqlite")
+    db.migrate()
+    seed_academic_batch(db)
+    db.set_setting("subscription_email", "legacy-config@example.com")
+    mailer = FakeMailer()
+    result = await DigestService(db, DigestConfig(), NoopSummarizer(), mailer).deliver()
+    assert result.reason == "not_subscribed" and result.sent is False
+    assert mailer.calls == 0
     assert len(db.pending_digest()[0]) == 1

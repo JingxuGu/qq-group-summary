@@ -97,6 +97,12 @@ async def test_realistic_flow_from_http_ingestion_to_one_daily_email(tmp_path):
     messages, total = database.message_feed(qq_group_id=None, query="action chunking", limit=10, offset=0)
     assert summaries[0]["summary"]["member_views"][0]["member"] == "乙"
     assert total == 1 and messages[0]["qq_message_id"] == "academic-1"
+    database.activate_email_subscription(
+        email="reader@example.com", daily_time="22:30", consent_version="test-v1",
+        consent_text="I explicitly consent to daily summary emails.",
+        ip_address="127.0.0.1", user_agent="pytest", source="test",
+        unsubscribe_token="end-to-end-unsubscribe-token-123456",
+    )
     mailer = CapturingMailer()
     result = await DigestService(database, config, summarizer, mailer).deliver(
         now=datetime(2026, 8, 19, 14, 30, tzinfo=timezone.utc)

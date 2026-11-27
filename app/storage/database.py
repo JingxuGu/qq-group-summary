@@ -12,7 +12,7 @@ from app.config import GroupConfig
 from app.models import GroupType, IncomingMessage, IngestResult, NormalizedMessage, StoredMessage
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
 
 
 class Database:
@@ -143,6 +143,21 @@ class Database:
                     value TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS email_consents (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    email TEXT NOT NULL,
+                    daily_time TEXT NOT NULL,
+                    consent_version TEXT NOT NULL,
+                    consent_text TEXT NOT NULL,
+                    consented_at TEXT NOT NULL,
+                    ip_address TEXT,
+                    user_agent TEXT,
+                    source TEXT NOT NULL,
+                    unsubscribe_token_hash TEXT NOT NULL UNIQUE,
+                    revoked_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_email_consents_email
+                    ON email_consents(email, consented_at);
                 """
             )
             group_columns = {row[1] for row in db.execute("PRAGMA table_info(groups)").fetchall()}
@@ -472,6 +487,126 @@ class Database:
                 "INSERT OR IGNORE INTO settings(key,value,updated_at) VALUES(?,?,?)",
                 (key, value, _utc_now()),
             )
+
+    def activate_email_subscription(
+        self,
+        *,
+        email: str,
+        daily_time: str,
+        consent_version: str,
+        consent_text: str,
+        ip_address: str,
+        user_agent: str,
+        source: str,
+        unsubscribe_token: str,
+    ) -> None:
+        """Activate a subscription and append proof of explicit consent."""
+        now = _utc_now()
+        token_hash = hashlib.sha256(unsubscribe_token.encode("utf-8")).hexdigest()
+        settings = {
+            "subscription_email": email,
+            "daily_email_time": daily_time,
+            "subscription_active": "1",
+            "subscription_consented_at": now,
+            "subscription_consent_version": consent_version,
+            "subscription_unsubscribe_token": unsubscribe_token,
+        }
+        with self.transaction() as db:
+            db.execute(
+                "UPDATE email_consents SET revoked_at=? WHERE revoked_at IS NULL",
+                (now,),
+            )
+            db.execute(
+                """
+                INSERT INTO email_consents(
+                  email,daily_time,consent_version,consent_text,consented_at,
+                  ip_address,user_agent,source,unsubscribe_token_hash
+                ) VALUES(?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    email, daily_time, consent_version, consent_text, now,
+                    ip_address or None, user_agent or None, source, token_hash,
+                ),
+            )
+            for key, value in settings.items():
+                db.execute(
+                    """
+                    INSERT INTO settings(key,value,updated_at) VALUES(?,?,?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at
+                    """,
+                    (key, value, now),
+                )
+
+    def email_subscription(self) -> dict[str, str | bool]:
+        with self.connect() as db:
+            rows = db.execute(
+                """
+                SELECT key,value FROM settings
+                WHERE key IN (
+                  'subscription_email','daily_email_time','subscription_active',
+                  'subscription_consented_at','subscription_consent_version',
+                  'subscription_unsubscribe_token'
+                )
+                """
+            ).fetchall()
+        values = {str(row["key"]): str(row["value"]) for row in rows}
+        return {
+            "email": values.get("subscription_email", ""),
+            "daily_time": values.get("daily_email_time", "22:30"),
+            "active": values.get("subscription_active") == "1",
+            "consented_at": values.get("subscription_consented_at", ""),
+            "consent_version": values.get("subscription_consent_version", ""),
+            "unsubscribe_token": values.get("subscription_unsubscribe_token", ""),
+        }
+
+    def unsubscribe_email(self, *, token: str | None = None) -> bool:
+        """Disable the active subscription, optionally authenticating with its email token."""
+        now = _utc_now()
+        with self.transaction() as db:
+            active = db.execute(
+                "SELECT value FROM settings WHERE key='subscription_active'"
+            ).fetchone()
+            if active is None or str(active["value"]) != "1":
+                return False
+            if token is not None:
+                token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+                consent = db.execute(
+                    """
+                    SELECT id FROM email_consents
+                    WHERE unsubscribe_token_hash=? AND revoked_at IS NULL
+                    """,
+                    (token_hash,),
+                ).fetchone()
+                if consent is None:
+                    return False
+                db.execute("UPDATE email_consents SET revoked_at=? WHERE id=?", (now, consent["id"]))
+            else:
+                db.execute("UPDATE email_consents SET revoked_at=? WHERE revoked_at IS NULL", (now,))
+            for key, value in (
+                ("subscription_email", ""),
+                ("subscription_active", "0"),
+                ("subscription_unsubscribe_token", ""),
+            ):
+                db.execute(
+                    """
+                    INSERT INTO settings(key,value,updated_at) VALUES(?,?,?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at
+                    """,
+                    (key, value, now),
+                )
+        return True
+
+    def email_consent_records(self) -> list[dict[str, object]]:
+        """Return consent evidence without exposing unsubscribe credentials."""
+        with self.connect() as db:
+            rows = db.execute(
+                """
+                SELECT id,email,daily_time,consent_version,consent_text,consented_at,
+                       ip_address,user_agent,source,revoked_at
+                FROM email_consents ORDER BY id
+                """
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def summary_feed(
         self, *, group_type: str | None, qq_group_id: str | None, limit: int,

@@ -85,24 +85,75 @@ async def test_user_can_update_email_subscription_on_localhost(tmp_path):
     scheduled = []
     confirmations = []
 
-    async def send_confirmation(email, daily_time):
-        confirmations.append((email, daily_time))
+    async def send_confirmation(email, daily_time, unsubscribe_url):
+        confirmations.append((email, daily_time, unsubscribe_url))
 
     app = create_app(
         database=database, ingestion=IngestionService(database), ingest_token="secret",
         allow_user_writes=True, update_delivery_schedule=scheduled.append,
         send_subscription_confirmation=send_confirmation,
+        public_base_url="https://summary.example.com",
     )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         response = await client.put(
-            "/api/v1/subscription", json={"email": "reader@example.com", "daily_time": "21:15"}
+            "/api/v1/subscription",
+            json={"email": "reader@example.com", "daily_time": "21:15", "consent": True},
         )
         saved = await client.get("/api/v1/subscription")
     assert response.status_code == 200
     assert response.json() == {"status": "saved", "confirmation_sent": True}
-    assert saved.json() == {"email": "reader@example.com", "daily_time": "21:15"}
+    assert saved.json()["email"] == "reader@example.com"
+    assert saved.json()["daily_time"] == "21:15"
+    assert saved.json()["active"] is True
+    assert saved.json()["consent_version"] == saved.json()["current_consent_version"]
+    assert saved.json()["consent_text"].startswith("I explicitly consent")
     assert scheduled == ["21:15"]
-    assert confirmations == [("reader@example.com", "21:15")]
+    assert confirmations[0][:2] == ("reader@example.com", "21:15")
+    assert confirmations[0][2].startswith(
+        "https://summary.example.com/api/v1/subscription/unsubscribe?token="
+    )
+    consent = database.email_consent_records()[0]
+    assert consent["email"] == "reader@example.com"
+    assert consent["source"] == "web_subscription_form"
+    assert consent["consented_at"] and consent["revoked_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_subscription_requires_explicit_consent_and_token_unsubscribe_is_confirmed(tmp_path):
+    database = Database(tmp_path / "db.sqlite")
+    database.migrate()
+    confirmations = []
+
+    async def send_confirmation(email, daily_time, unsubscribe_url):
+        confirmations.append(unsubscribe_url)
+
+    app = create_app(
+        database=database, ingestion=IngestionService(database), ingest_token="secret",
+        allow_user_writes=True, send_subscription_confirmation=send_confirmation,
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        rejected = await client.put(
+            "/api/v1/subscription",
+            json={"email": "reader@example.com", "daily_time": "21:15", "consent": False},
+        )
+        accepted = await client.put(
+            "/api/v1/subscription",
+            json={"email": "reader@example.com", "daily_time": "21:15", "consent": True},
+        )
+        token = confirmations[0].split("token=", 1)[1]
+        landing = await client.get(f"/api/v1/subscription/unsubscribe?token={token}")
+        still_active = await client.get("/api/v1/subscription")
+        removed = await client.post(f"/api/v1/subscription/unsubscribe?token={token}")
+        inactive = await client.get("/api/v1/subscription")
+        reused = await client.post(f"/api/v1/subscription/unsubscribe?token={token}")
+    assert rejected.status_code == 422 and confirmations
+    assert accepted.status_code == 200
+    assert landing.status_code == 200 and "Stop daily summary emails?" in landing.text
+    assert still_active.json()["active"] is True
+    assert removed.status_code == 200 and "You have been unsubscribed" in removed.text
+    assert inactive.json()["active"] is False and inactive.json()["email"] == ""
+    assert reused.status_code == 400
+    assert database.email_consent_records()[0]["revoked_at"] is not None
 
 
 @pytest.mark.asyncio
@@ -113,7 +164,7 @@ async def test_failed_confirmation_does_not_change_subscription(tmp_path):
     database.set_setting("daily_email_time", "20:00")
     scheduled = []
 
-    async def fail_confirmation(email, daily_time):
+    async def fail_confirmation(email, daily_time, unsubscribe_url):
         raise RuntimeError("smtp unavailable")
 
     app = create_app(
@@ -123,11 +174,15 @@ async def test_failed_confirmation_does_not_change_subscription(tmp_path):
     )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         response = await client.put(
-            "/api/v1/subscription", json={"email": "new@example.com", "daily_time": "21:15"}
+            "/api/v1/subscription",
+            json={"email": "new@example.com", "daily_time": "21:15", "consent": True},
         )
         saved = await client.get("/api/v1/subscription")
     assert response.status_code == 502
-    assert saved.json() == {"email": "old@example.com", "daily_time": "20:00"}
+    assert saved.json()["email"] == "old@example.com"
+    assert saved.json()["daily_time"] == "20:00"
+    assert saved.json()["active"] is False
+    assert database.email_consent_records() == []
     assert scheduled == []
 
 

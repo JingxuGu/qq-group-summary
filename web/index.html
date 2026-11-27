@@ -94,7 +94,12 @@
         <header class="view-header compact-header"><div class="header-copy"><p class="kicker"><span>Daily dispatch</span> Email delivery</p><h1>One useful brief,<br><em>at the right time.</em></h1></div></header>
         <form id="email-form" class="preference-card">
           <div class="preference-copy"><span class="dispatch-stamp" aria-hidden="true">MAIL<br>OUT</span><p class="kicker">Your delivery</p><h2>Choose where the daily digest lands.</h2><p>Mail delivery is managed by the server. You only choose the recipient and the time that works for you.</p></div>
-          <div class="preference-controls"><div class="form-grid"><label><span>Recipient email</span><input id="subscription-email" type="email" autocomplete="email" required></label><label><span>Daily delivery time</span><input id="subscription-time" type="time" required><small>Uses the server timezone</small></label></div><div class="form-actions"><p id="email-message" role="status"></p><button class="primary-button" type="submit">Save delivery</button></div></div>
+          <div class="preference-controls">
+            <div class="form-grid"><label><span>Recipient email</span><input id="subscription-email" type="email" autocomplete="email" required></label><label><span>Daily delivery time</span><input id="subscription-time" type="time" required><small>Uses the server timezone</small></label></div>
+            <label class="email-consent"><input id="subscription-consent" type="checkbox" required><span><strong>Email consent</strong><span id="subscription-consent-text">I explicitly consent to receive one recurring QQ group summary email per day at the address above. I can unsubscribe at any time.</span></span></label>
+            <p class="consent-note">Unchecked by default. This consent applies only to the summary emails you configure and is separate from the <a href="/ui/privacy" target="_blank" rel="noopener">service privacy notice</a>. Your address is never added from purchased, scraped, or third-party lists.</p>
+            <div class="form-actions"><p id="email-message" role="status"></p><div class="subscription-buttons"><button id="subscription-unsubscribe" class="quiet-button danger-quiet" type="button" hidden>Unsubscribe</button><button class="primary-button" type="submit">Subscribe &amp; save</button></div></div>
+          </div>
         </form>
       </section>
 
