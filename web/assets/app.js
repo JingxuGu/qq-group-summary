@@ -8,6 +8,8 @@ function formatTime(value) {
   if (Number.isNaN(date.getTime())) return 'Time unavailable'
   return new Intl.DateTimeFormat('en-GB', { year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(date)
 }
+function summaryDayKey(value) { const date = new Date(value); return Number.isNaN(date.getTime()) ? 'unknown' : `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}` }
+function formatSummaryDay(value) { const date = new Date(value); if (Number.isNaN(date.getTime())) return 'Date unavailable'; return new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' }).format(date) }
 function empty(container, text) { container.replaceChildren(); const node = document.createElement('p'); node.className = 'empty-state'; node.textContent = text; container.append(node) }
 
 function renderGroups(groups) {
@@ -30,15 +32,45 @@ async function refreshDashboard() {
 }
 
 function addSummaryLine(host, label, value) { if (!value || (Array.isArray(value) && !value.length)) return; const section = document.createElement('section'); const title = document.createElement('strong'); title.textContent = label; section.append(title); const values = Array.isArray(value) ? value : [value]; for (const item of values) { const p = document.createElement('p'); p.textContent = typeof item === 'object' ? `${item.member}: ${item.view}` : item; section.append(p) } host.append(section) }
-function renderSummaries(items) {
-  const list = $('summary-list'); list.replaceChildren(); if (!items.length) return empty(list, 'No summaries yet. New summaries will appear after a group reaches its configured threshold.')
-  for (const item of items) { const card = $('summary-template').content.firstElementChild.cloneNode(true); card.querySelector('.summary-type').textContent = typeLabels[item.group_type] || item.group_type; card.querySelector('.summary-type').classList.add(item.group_type); card.querySelector('h2').textContent = item.group_name; card.querySelector('time').textContent = formatTime(item.ended_at); const content = card.querySelector('.summary-content'); const data = item.summary
+function renderSummaryContent(card, item) {
+  const content = card.querySelector('.summary-content'); content.replaceChildren(); const data = item.summary
     if (item.group_type === 'course') { addSummaryLine(content, 'Q&A summary', data.qa_summary); for (const notice of data.notifications || []) addSummaryLine(content, notice.title, notice.update_text ? [notice.original_text, `Update: ${notice.update_text}`] : notice.original_text) }
     if (item.group_type === 'academic') { addSummaryLine(content, 'Overview', data.overview); addSummaryLine(content, 'Member views', data.member_views); addSummaryLine(content, 'Disagreements', data.disagreements); addSummaryLine(content, 'Consensus', data.consensus); addSummaryLine(content, 'Open questions', data.unresolved_questions) }
     if (item.group_type === 'casual') { addSummaryLine(content, 'Overview', data.overview); addSummaryLine(content, 'Worth noting', data.noteworthy); addSummaryLine(content, 'Plans', data.plans); addSummaryLine(content, 'Resources', data.resources) }
-    const footer = card.querySelector('footer'); footer.textContent = item.knowledge_tags?.length ? item.knowledge_tags.join(' · ') : `${item.message_count} source messages`; list.append(card) }
+  card.querySelector('footer').textContent = item.knowledge_tags?.length ? item.knowledge_tags.join(' · ') : `${item.message_count} source messages`
 }
-async function loadSummaries() { const type = $('summary-filter').value; const query = type ? `?group_type=${encodeURIComponent(type)}` : ''; const response = await fetch(`/api/v1/summaries${query}`, { cache: 'no-store' }); const data = await response.json(); renderSummaries(data.items || []) }
+async function loadSummaryDetail(card, summaryId) {
+  const footer = card.querySelector('footer'); footer.textContent = 'Loading saved summary…'
+  try {
+    const response = await fetch(`/api/v1/summaries/${summaryId}`, { cache: 'no-store' })
+    if (!response.ok) throw new Error('Could not load this summary')
+    renderSummaryContent(card, await response.json()); card.dataset.loaded = 'true'
+  } catch (error) { footer.textContent = `${error.message}. Close and reopen this brief to try again.` }
+}
+function renderSummaries(items) {
+  const list = $('summary-list'); list.replaceChildren(); if (!items.length) return empty(list, 'No summaries yet. New summaries will appear after a group reaches its configured threshold.')
+  const dayCounts = items.reduce((counts, item) => { const key = summaryDayKey(item.ended_at); counts.set(key, (counts.get(key) || 0) + 1); return counts }, new Map())
+  let currentDay = null
+  for (const item of items) {
+    const dayKey = summaryDayKey(item.ended_at)
+    if (dayKey !== currentDay) {
+      const divider = document.createElement('div'); divider.className = 'summary-day-divider'; divider.setAttribute('role', 'separator'); divider.setAttribute('aria-label', formatSummaryDay(item.ended_at))
+      const label = document.createElement('span'); label.textContent = formatSummaryDay(item.ended_at)
+      const count = document.createElement('small'); const total = dayCounts.get(dayKey); count.textContent = `${total} ${total === 1 ? 'brief' : 'briefs'}`
+      divider.append(label, count); list.append(divider); currentDay = dayKey
+    }
+    const card = $('summary-template').content.firstElementChild.cloneNode(true)
+    const type = card.querySelector('.summary-type'); type.textContent = typeLabels[item.group_type] || item.group_type; type.classList.add(item.group_type)
+    card.querySelector('h2').textContent = item.group_name; card.querySelector('time').textContent = formatTime(item.ended_at); card.querySelector('.summary-message-count').textContent = item.message_count
+    card.querySelector('.summary-card-summary').setAttribute('aria-label', `${item.group_name}, ${item.message_count} source messages`)
+    card.addEventListener('toggle', async () => {
+      card.querySelector('.summary-toggle-label').textContent = card.open ? 'Close brief' : 'Open brief'
+      if (card.open && card.dataset.loaded !== 'true') await loadSummaryDetail(card, item.id)
+    })
+    list.append(card)
+  }
+}
+async function loadSummaries() { const params = new URLSearchParams({ compact: 'true' }); const type = $('summary-filter').value; if (type) params.set('group_type', type); const response = await fetch(`/api/v1/summaries?${params}`, { cache: 'no-store' }); const data = await response.json(); renderSummaries(data.items || []) }
 
 async function loadMessageGroupHistory(card, group, query) {
   const thread = card.querySelector('.message-thread')
@@ -150,6 +182,9 @@ async function loadQQStatus() {
 
 document.querySelectorAll('.nav-item').forEach((button) => button.addEventListener('click', async () => { document.querySelectorAll('.nav-item').forEach((item) => { const active = item === button; item.classList.toggle('active', active); if (active) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current') }); document.querySelectorAll('.view').forEach((view) => { const active = view.id === `view-${button.dataset.view}`; view.hidden = !active; view.classList.toggle('active-view', active) }); if (button.dataset.view === 'summaries') await loadSummaries(); if (button.dataset.view === 'messages') await loadMessages(); if (button.dataset.view === 'email') await loadSubscription(); if (button.dataset.view === 'qq') await loadQQStatus() }))
 $('summary-filter').addEventListener('change', loadSummaries); $('message-search').addEventListener('submit', (event) => { event.preventDefault(); loadMessages() }); $('qq-group-query').addEventListener('input', filterQQGroups)
+$('summary-clear').addEventListener('click', () => $('summary-clear-dialog').showModal())
+$('summary-clear-cancel').addEventListener('click', () => $('summary-clear-dialog').close())
+$('summary-clear-confirm').addEventListener('click', async (event) => { const button = event.currentTarget; button.disabled = true; button.textContent = 'Clearing…'; try { const response = await fetch('/api/v1/summaries', { method: 'DELETE' }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not clear the archive'); $('summary-clear-dialog').close(); $('summary-run-message').textContent = data.archived ? `${data.archived} ${data.archived === 1 ? 'summary' : 'summaries'} cleared.` : 'The summary archive is already empty.'; await loadSummaries(); await refreshDashboard() } catch (error) { $('summary-run-message').textContent = error.message; $('summary-clear-dialog').close() } finally { button.disabled = false; button.textContent = 'Clear archive' } })
 $('summary-run').addEventListener('click', async (event) => { const button = event.currentTarget; const message = $('summary-run-message'); button.disabled = true; button.textContent = 'Summarizing…'; message.textContent = 'Processing pending messages'; try { const response = await fetch('/api/v1/summaries/run', { method: 'POST' }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not generate summaries'); message.textContent = data.created ? `${data.created} ${data.created === 1 ? 'summary' : 'summaries'} created.` : 'Nothing new to summarize.'; await loadSummaries(); await refreshDashboard() } catch (error) { message.textContent = error.message } finally { button.disabled = false; button.textContent = 'Summarize now' } })
 $('email-form').addEventListener('submit', async (event) => { event.preventDefault(); const button = event.submitter; button.disabled = true; $('email-message').textContent = 'Sending confirmation…'; try { const response = await fetch('/api/v1/subscription', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: $('subscription-email').value.trim(), daily_time: $('subscription-time').value }) }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not save delivery'); $('email-message').textContent = 'Delivery saved. Check your inbox for the confirmation.' } catch (error) { $('email-message').textContent = error.message } finally { button.disabled = false } })
 $('qq-groups-form').addEventListener('submit', async (event) => { event.preventDefault(); const button = event.submitter; button.disabled = true; $('qq-groups-message').textContent = 'Saving…'; const groups = [...document.querySelectorAll('.qq-group-option')].filter((row) => row.querySelector('.group-enabled').checked).map((row) => ({ qq_group_id: row.dataset.groupId, type: row.querySelector('select').value })); try { const response = await fetch('/api/v1/qq/groups', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ groups }) }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not save group choices'); $('qq-groups-message').textContent = `${data.selected} ${data.selected === 1 ? 'group' : 'groups'} selected.`; await refreshDashboard() } catch (error) { $('qq-groups-message').textContent = error.message } finally { button.disabled = false } })

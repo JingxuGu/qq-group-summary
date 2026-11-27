@@ -150,6 +150,11 @@ class Database:
                 db.execute("ALTER TABLE groups ADD COLUMN last_message_at TEXT")
             if "available" not in group_columns:
                 db.execute("ALTER TABLE groups ADD COLUMN available INTEGER NOT NULL DEFAULT 0")
+            summary_columns = {
+                row[1] for row in db.execute("PRAGMA table_info(summary_batches)").fetchall()
+            }
+            if "archived_at" not in summary_columns:
+                db.execute("ALTER TABLE summary_batches ADD COLUMN archived_at TEXT")
             db.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                 (SCHEMA_VERSION, _utc_now()),
@@ -469,9 +474,10 @@ class Database:
             )
 
     def summary_feed(
-        self, *, group_type: str | None, qq_group_id: str | None, limit: int
+        self, *, group_type: str | None, qq_group_id: str | None, limit: int,
+        compact: bool = False,
     ) -> list[dict[str, object]]:
-        clauses = ["1=1"]
+        clauses = ["b.archived_at IS NULL"]
         parameters: list[object] = []
         if group_type:
             clauses.append("g.type=?")
@@ -492,6 +498,14 @@ class Database:
                 """,
                 parameters,
             ).fetchall()
+        if compact:
+            return [
+                {key: row[key] for key in (
+                    "id", "started_at", "ended_at", "message_count", "status", "created_at",
+                    "qq_group_id", "group_name", "group_type",
+                )}
+                for row in rows
+            ]
         return [
             dict(row) | {
                 "summary": json.loads(row["summary_json"]),
@@ -499,6 +513,33 @@ class Database:
             }
             for row in rows
         ]
+
+    def summary_detail(self, batch_id: int) -> dict[str, object] | None:
+        with self.connect() as db:
+            row = db.execute(
+                """
+                SELECT b.id,b.started_at,b.ended_at,b.message_count,b.summary_json,
+                       b.knowledge_tags_json,b.status,b.created_at,
+                       g.qq_group_id,g.name AS group_name,g.type AS group_type
+                FROM summary_batches b JOIN groups g ON g.id=b.group_id
+                WHERE b.id=? AND b.archived_at IS NULL
+                """,
+                (batch_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return dict(row) | {
+            "summary": json.loads(row["summary_json"]),
+            "knowledge_tags": json.loads(row["knowledge_tags_json"]),
+        }
+
+    def archive_summary_feed(self) -> int:
+        with self.transaction() as db:
+            cursor = db.execute(
+                "UPDATE summary_batches SET archived_at=? WHERE archived_at IS NULL",
+                (_utc_now(),),
+            )
+            return int(cursor.rowcount)
 
     def message_feed(
         self,

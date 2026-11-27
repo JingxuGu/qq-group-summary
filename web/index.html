@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#102c4c">
   <title>QQ Group Summary · Signal Desk</title>
-  <link rel="stylesheet" href="/ui/assets/styles.css?v=20260831-3">
-  <script src="/ui/assets/app.js?v=20260831-3" defer></script>
+  <link rel="stylesheet" href="/ui/assets/styles.css?v=20260908-1">
+  <script src="/ui/assets/app.js?v=20260908-1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -76,7 +76,7 @@
       <section id="view-summaries" class="view" hidden>
         <header class="view-header compact-header">
           <div class="header-copy"><p class="kicker"><span>Brief archive</span> Saved knowledge</p><h1>Readable signal,<br><em>without the noise.</em></h1></div>
-          <div class="summary-toolbar"><p id="summary-run-message" role="status"></p><label class="select-wrap"><span class="sr-only">Filter summaries</span><select id="summary-filter"><option value="">All group types</option><option value="course">Course</option><option value="academic">Academic</option><option value="casual">Casual</option></select></label><button id="summary-run" class="primary-button" type="button">Summarize now</button></div>
+          <div class="summary-toolbar"><p id="summary-run-message" role="status"></p><label class="select-wrap"><span class="sr-only">Filter summaries</span><select id="summary-filter"><option value="">All group types</option><option value="course">Course</option><option value="academic">Academic</option><option value="casual">Casual</option></select></label><button id="summary-clear" class="quiet-button danger-quiet" type="button">Clear archive</button><button id="summary-run" class="primary-button" type="button">Summarize now</button></div>
         </header>
         <div id="summary-list" class="summary-list"><p class="empty-state">Loading the summary archive…</p></div>
       </section>
@@ -119,9 +119,13 @@
     </main>
   </div>
 
+  <dialog id="summary-clear-dialog" class="confirm-dialog" aria-labelledby="summary-clear-title">
+    <div class="confirm-dialog-panel"><p class="kicker"><span>Archive control</span> Clear summaries</p><h2 id="summary-clear-title">Remove every brief from this page?</h2><p>Saved messages and email delivery records stay unchanged. Existing delivery plans continue, and nothing is queued twice.</p><div class="confirm-dialog-actions"><button id="summary-clear-cancel" class="quiet-button" type="button">Keep summaries</button><button id="summary-clear-confirm" class="danger-button" type="button">Clear archive</button></div></div>
+  </dialog>
+
   <template id="group-template"><article class="group-row"><span class="group-type"></span><div class="group-main"><strong></strong><small></small></div><div class="group-number"><strong></strong><small>MESSAGES</small></div><span class="group-pending"></span></article></template>
   <template id="delivery-template"><article class="delivery-row"><span class="delivery-status"></span><div><strong></strong><small></small></div></article></template>
-  <template id="summary-template"><article class="summary-card"><header><div><span class="summary-type"></span><h2></h2></div><time></time></header><div class="summary-content"></div><footer></footer></article></template>
+  <template id="summary-template"><details class="summary-card"><summary class="summary-card-summary"><div class="summary-identity"><span class="summary-type"></span><h2></h2></div><div class="summary-card-meta"><time></time><span><strong class="summary-message-count"></strong> source messages</span></div><span class="summary-toggle"><span class="summary-toggle-label">Open brief</span><span class="summary-toggle-icon" aria-hidden="true"></span></span></summary><div class="summary-panel"><div class="summary-content"></div><footer>Open this brief to load its saved summary</footer></div></details></template>
   <template id="message-group-template"><details class="message-group-card"><summary class="message-group-summary"><div class="message-group-identity"><span class="message-group-type"></span><div><h2></h2><small>NEWEST FIRST</small></div></div><div class="message-group-count"><strong></strong><small>MESSAGES</small></div><span class="message-toggle"><span class="message-toggle-label">Open log</span><span class="message-toggle-icon" aria-hidden="true"></span></span></summary><div class="message-panel"><div class="message-scroll" tabindex="0"><ol class="message-thread"></ol></div><footer>Open this group to load its saved history</footer></div></details></template>
   <template id="qq-group-template"><article class="qq-group-option"><span class="activity-stem" aria-hidden="true"></span><label class="group-choice"><input class="group-enabled" type="checkbox"><span><strong></strong><small></small></span></label><time></time><label class="group-kind"><span>Summary style</span><select><option value="course">Course</option><option value="academic">Academic</option><option value="casual">Casual</option></select></label></article></template>
 </body>

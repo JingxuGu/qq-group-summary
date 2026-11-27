@@ -192,7 +192,58 @@ async def test_immediate_summary_is_not_available_on_nonlocal_service(tmp_path):
     app, _ = build_client(tmp_path)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post("/api/v1/summaries/run")
+        clear_response = await client.delete("/api/v1/summaries")
     assert response.status_code == 403
+    assert clear_response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_summary_index_is_compact_and_detail_is_loaded_separately(tmp_path):
+    app, database = build_client(tmp_path)
+    headers = {"Authorization": "Bearer secret"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        await client.post("/api/v1/messages", json=payload(), headers=headers)
+        batch_id = database.save_summary_batch(
+            group_id=1, messages=database.pending_messages(1),
+            summary_json='{"notifications":[],"qa_summary":"周三提交"}', tags_json="[]",
+            provider="test", model="test", attempts=1,
+        )
+        compact = await client.get("/api/v1/summaries", params={"compact": "true"})
+        detail = await client.get(f"/api/v1/summaries/{batch_id}")
+        missing = await client.get("/api/v1/summaries/999999")
+    compact_item = compact.json()["items"][0]
+    assert compact_item["id"] == batch_id
+    assert "summary" not in compact_item and "summary_json" not in compact_item
+    assert detail.json()["summary"]["qa_summary"] == "周三提交"
+    assert missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_clearing_summary_archive_preserves_messages_and_pending_delivery(tmp_path):
+    database = Database(tmp_path / "db.sqlite")
+    database.migrate()
+    database.sync_groups((GroupConfig("100", "课程群", GroupType.COURSE),))
+    ingestion = IngestionService(database)
+    app = create_app(
+        database=database, ingestion=ingestion, ingest_token="secret", allow_user_writes=True,
+    )
+    headers = {"Authorization": "Bearer secret"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        await client.post("/api/v1/messages", json=payload(), headers=headers)
+        batch_id = database.save_summary_batch(
+            group_id=1, messages=database.pending_messages(1),
+            summary_json='{"notifications":[],"qa_summary":"周三提交"}', tags_json="[]",
+            provider="test", model="test", attempts=1,
+        )
+        cleared = await client.delete("/api/v1/summaries")
+        archive = await client.get("/api/v1/summaries", params={"compact": "true"})
+        detail = await client.get(f"/api/v1/summaries/{batch_id}")
+    messages, total = database.message_feed(qq_group_id="100", query=None, limit=10, offset=0)
+    pending_batches, _ = database.pending_digest()
+    assert cleared.json() == {"status": "cleared", "archived": 1}
+    assert archive.json()["items"] == [] and detail.status_code == 404
+    assert total == 1 and messages[0]["summary_batch_id"] == batch_id
+    assert [row["id"] for row in pending_batches] == [batch_id]
 
 
 @pytest.mark.asyncio

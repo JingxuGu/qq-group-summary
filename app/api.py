@@ -122,8 +122,27 @@ def create_app(
         return database.dashboard_snapshot()
 
     @app.get("/api/v1/summaries")
-    def summaries(group_type: str | None = None, group_id: str | None = None, limit: int = 50) -> dict[str, object]:
-        return {"items": database.summary_feed(group_type=group_type, qq_group_id=group_id, limit=min(max(limit, 1), 200))}
+    def summaries(
+        group_type: str | None = None, group_id: str | None = None,
+        limit: int = 50, compact: bool = False,
+    ) -> dict[str, object]:
+        return {"items": database.summary_feed(
+            group_type=group_type, qq_group_id=group_id,
+            limit=min(max(limit, 1), 200), compact=compact,
+        )}
+
+    @app.get("/api/v1/summaries/{summary_id}")
+    def summary_detail(summary_id: int) -> dict[str, object]:
+        item = database.summary_detail(summary_id)
+        if item is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="summary not found")
+        return item
+
+    @app.delete("/api/v1/summaries")
+    def clear_summary_archive() -> dict[str, object]:
+        if not allow_user_writes:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Clearing summaries requires localhost access")
+        return {"status": "cleared", "archived": database.archive_summary_feed()}
 
     @app.post("/api/v1/summaries/run")
     async def run_summaries() -> dict[str, object]:
