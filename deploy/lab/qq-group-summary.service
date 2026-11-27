@@ -1,0 +1,13 @@
+[Unit]
+Description=QQ Group Summary
+After=network.target
+
+[Service]
+User=jingxugu
+WorkingDirectory=/home/jingxugu/qq-group-summary
+ExecStart=/home/jingxugu/qq-group-summary/.venv/bin/python -m app.main
+Restart=on-failure
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

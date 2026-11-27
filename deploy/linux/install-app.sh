@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+umask 077
 
 APP_DIR=${QQ_GROUP_SUMMARY_APP_DIR:-/opt/qq-group-summary}
 cd "$APP_DIR"

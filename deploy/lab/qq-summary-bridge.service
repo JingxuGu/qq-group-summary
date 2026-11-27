@@ -1,0 +1,14 @@
+[Unit]
+Description=QQ Group Summary OneBot bridge
+After=qq-group-summary.service
+
+[Service]
+User=jingxugu
+WorkingDirectory=/home/jingxugu/qq-group-summary/koishi
+ExecStart=/home/jingxugu/qq-group-summary/tools/node/bin/node --env-file=../.env lib/runtime.js
+Restart=on-failure
+RestartSec=10
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

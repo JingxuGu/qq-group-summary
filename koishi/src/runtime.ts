@@ -25,12 +25,13 @@ app.plugin(OneBot as any, {
   endpoint: oneBotEndpoint,
   token: oneBotToken || undefined,
 })
+const apiRoot = process.env.SUMMARY_API_ROOT || 'http://127.0.0.1:8765/api/v1'
 app.plugin(forwarder, {
   token: bridgeToken,
-  endpoint: 'http://127.0.0.1:8765/api/v1/messages',
-  statusEndpoint: 'http://127.0.0.1:8765/api/v1/bridge/status',
-  groupsEndpoint: 'http://127.0.0.1:8765/api/v1/bridge/groups',
-  activityEndpoint: 'http://127.0.0.1:8765/api/v1/bridge/activity',
+  endpoint: apiRoot + '/messages',
+  statusEndpoint: apiRoot + '/bridge/status',
+  groupsEndpoint: apiRoot + '/bridge/groups',
+  activityEndpoint: apiRoot + '/bridge/activity',
   retries: 3,
 })
 
