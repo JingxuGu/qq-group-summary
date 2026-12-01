@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -6,7 +7,6 @@ import httpx
 
 from app.api import create_app
 from app.config import AppConfig, GroupConfig, LLMEndpoint, SMTPConfig, SummaryPolicy
-from app.digest.service import DigestService
 from app.ingestion.service import IngestionService
 from app.llm.failover import FailoverLLM
 from app.models import GroupType
@@ -19,31 +19,29 @@ class ScenarioProvider:
     model = "fake-model"
 
     async def generate_json(self, *, system_prompt, user_content):
-        if "课程群" in system_prompt:
+        if "话题归属" in system_prompt:
+            return {"links":[{"id":m["id"],"topic":"n1","title":"测试话题","closed":False}
+                             for m in json.loads(user_content)["messages"]]}
+        if "简要模式" in system_prompt and "周六" in user_content:
+            return {"overview": "周六十点打羽毛球。"}
+        if "作业周三交" in user_content:
             return {
+                "overview": "作业周三交。",
                 "notifications": [{
                     "title": "作业截止", "original_text": "作业周三交", "source_message_id": "course-1",
                     "dedup_key": "机器人学作业截止", "update_text": None,
                 }],
-                "qa_summary": "",
             }
-        if "学术群" in system_prompt:
+        if "action chunking" in user_content:
             return {
-                "overview": "讨论 VLA", "member_views": [{"member": "乙", "view": "支持 action chunking"}],
-                "disagreements": [], "consensus": [], "unresolved_questions": [],
-                "knowledge_tags": ["VLA", "Action Chunking"],
+                "technical_notes": [{"term": "action chunking", "explanation": "一次预测一段连续动作。"},
+                                   {"term": "unmentioned", "explanation": "未出现的词条。"}],
+                "overview": "有观点支持用 action chunking。",
+                "unresolved_questions": [],
             }
         return {
             "overview": "周末组织羽毛球", "noteworthy": [], "plans": ["周六十点集合"], "resources": [],
         }
-
-
-class CapturingMailer:
-    def __init__(self):
-        self.message = None
-
-    def send(self, **message):
-        self.message = message
 
 
 def config_for(tmp_path):
@@ -66,13 +64,13 @@ def config_for(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_realistic_flow_from_http_ingestion_to_one_daily_email(tmp_path):
+async def test_realistic_flow_from_http_ingestion_to_web_reader(tmp_path):
     config = config_for(tmp_path)
     database = Database(config.database)
     database.migrate()
     database.sync_groups(config.groups)
     ingestion = IngestionService(database)
-    app = create_app(database=database, ingestion=ingestion, ingest_token="secret")
+    app = create_app(database=database, ingestion=ingestion, ingest_token="secret", allow_user_writes=True)
     headers = {"Authorization": "Bearer secret"}
     messages = (
         ("course-1", "100", "老师", "作业周三交"),
@@ -80,6 +78,21 @@ async def test_realistic_flow_from_http_ingestion_to_one_daily_email(tmp_path):
         ("casual-1", "300", "丙", "周六十点打羽毛球"),
     )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        saved = await client.put("/api/v1/qq/groups", json={"groups": [
+            {"qq_group_id": g.id,
+             "summary_mode": "brief" if g.type == GroupType.CASUAL else "detailed"}
+            for g in config.groups
+        ]})
+        assert saved.status_code == 200
+        # A previously opened client that only knows group types can still save safely.
+        legacy = await client.put("/api/v1/qq/groups", json={"groups": [
+            {"qq_group_id": g.id, "type": g.type.value} for g in config.groups
+        ]})
+        assert legacy.status_code == 200
+        choices = (await client.get("/api/v1/qq/groups")).json()["items"]
+        assert {g["qq_group_id"]: g["summary_mode"] for g in choices} == {
+            "100": "detailed", "200": "detailed", "300": "brief"
+        }
         for message_id, group_id, sender, text in messages:
             response = await client.post("/api/v1/messages", headers=headers, json={
                 "qq_message_id": message_id, "qq_group_id": group_id,
@@ -92,24 +105,21 @@ async def test_realistic_flow_from_http_ingestion_to_one_daily_email(tmp_path):
     summarizer = SummaryService(
         database, config, FailoverLLM(ScenarioProvider(), primary_retries=0), Path("prompts")
     )
-    assert len(await summarizer.summarize_due_groups(now=datetime.now(timezone.utc))) == 3
+    assert len(await summarizer.summarize_due_groups(now=datetime.now(timezone.utc)+timedelta(minutes=21))) == 3
     summaries = database.summary_feed(group_type="academic", qq_group_id=None, limit=10)
     messages, total = database.message_feed(qq_group_id=None, query="action chunking", limit=10, offset=0)
-    assert summaries[0]["summary"]["member_views"][0]["member"] == "乙"
+    assert "支持用 action chunking" in summaries[0]["summary"]["overview"]
+    assert "member_views" not in summaries[0]["summary"]
+    academic = summaries[0]["summary"]
+    assert academic["mode"] == "detailed"
+    assert academic["technical_notes"] == [{"term": "action chunking", "explanation": "一次预测一段连续动作。"}]
+    casual = database.summary_feed(group_type="casual", qq_group_id=None, limit=1)[0]["summary"]
+    assert casual == {"topic_title":"测试话题","overview": "周六十点打羽毛球。", "mode": "brief"}
     assert total == 1 and messages[0]["qq_message_id"] == "academic-1"
-    database.activate_email_subscription(
-        email="reader@example.com", daily_time="22:30", consent_version="test-v1",
-        consent_text="I explicitly consent to daily summary emails.",
-        ip_address="127.0.0.1", user_agent="pytest", source="test",
-        unsubscribe_token="end-to-end-unsubscribe-token-123456",
-    )
-    mailer = CapturingMailer()
-    result = await DigestService(database, config, summarizer, mailer).deliver(
-        now=datetime(2026, 8, 19, 14, 30, tzinfo=timezone.utc)
-    )
-    assert result.sent is True
-    assert "第一部分：重要通知" in mailer.message["text"]
-    assert "第二部分：学术群内容" in mailer.message["text"]
-    assert "第三部分：闲聊群总结" in mailer.message["text"]
-    assert "乙：支持 action chunking" in mailer.message["text"]
-    assert database.pending_digest() == ([], [])
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        first = (await client.get("/api/v1/summaries", params={"limit": 1})).json()["items"]
+        older = (await client.get("/api/v1/summaries", params={"before_id": first[0]["id"]})).json()["items"]
+        assert len({row["id"] for row in first + older}) == 3 and len(older) == 2
+        course = (await client.get("/api/v1/summaries", params={"group_id": "100"})).json()["items"]
+        detail = (await client.get(f"/api/v1/summaries/{course[0]['id']}")).json()
+        assert detail["summary"]["notifications"][0]["original_text"] == "作业周三交"

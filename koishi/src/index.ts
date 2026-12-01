@@ -21,7 +21,10 @@ export const Config: Schema<Config> = Schema.object({
 })
 
 function segmentsOf(session: Session) {
-  const elements = session.elements || h.parse(session.content || '')
+  const elements = [...(session.elements || h.parse(session.content || ''))]
+  if (session.quote?.id && !elements.some(el => el.type === 'quote' || el.type === 'reply')) {
+    elements.unshift(h('quote', { id: session.quote.id }))
+  }
   return elements.map((element) => {
     const attrs = element.attrs || {}
     if (element.type === 'text') {

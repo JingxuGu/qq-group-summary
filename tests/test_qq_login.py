@@ -33,9 +33,10 @@ def test_gateway_hashes_admin_token_and_returns_only_browser_safe_login_state(mo
     expected_hash = hashlib.sha256(b"admin-token.napcat").hexdigest()
     assert requests[0][1]["json"] == {"hash": expected_hash}
     assert requests[1][1]["headers"] == {"Authorization": "Bearer private-session"}
+    assert result.pop("qr_code").startswith("data:image/png;base64,")
     assert result == {
         "available": True, "logged_in": False, "offline": False,
-        "qr_code": "https://example.com/qr", "error": "",
+        "error": "",
     }
     assert "admin-token" not in repr(result)
     assert "private-session" not in repr(result)

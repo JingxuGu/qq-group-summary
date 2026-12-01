@@ -36,7 +36,7 @@ def normalize_segments(segments: tuple[MessageSegment, ...]) -> NormalizedMessag
             text_parts.append(_MEDIA_LABELS[kind])
 
     text = re.sub(r"\s+", " ", " ".join(part.strip() for part in text_parts if part.strip())).strip()
-    meaningful = [kind for kind in kinds if kind not in {"reply", "at", "mention"}]
+    meaningful = [kind for kind in kinds if kind not in {"reply", "quote", "at", "mention"}]
     message_type = meaningful[0] if len(set(meaningful)) == 1 and meaningful else "mixed"
     return NormalizedMessage(
         message_type=message_type,

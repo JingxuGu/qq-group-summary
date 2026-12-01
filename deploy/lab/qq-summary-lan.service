@@ -1,0 +1,19 @@
+[Unit]
+Description=Folio LAN redirect to HTTPS
+Wants=network-online.target qq-group-summary.service
+After=network-online.target qq-group-summary.service
+
+[Service]
+User=jingxugu
+WorkingDirectory=/home/jingxugu/qq-group-summary
+ExecStart=/home/jingxugu/qq-group-summary/.venv/bin/uvicorn app.portal_redirect:app --host 10.48.9.41 --port 18765 --no-proxy-headers --no-access-log
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

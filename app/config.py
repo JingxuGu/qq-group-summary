@@ -23,7 +23,7 @@ class SummaryPolicy:
 class GroupConfig:
     id: str
     name: str
-    type: GroupType
+    type: GroupType = GroupType.CASUAL
     enabled: bool = True
     max_messages: int | None = None
     idle_minutes: int | None = None
@@ -80,6 +80,8 @@ class AppConfig:
     email_default_to_address: str = ""
     mailjet: MailjetConfig = field(default_factory=MailjetConfig)
     public_base_url: str = ""
+    topic_close_minutes: int = 3
+    topic_idle_minutes: int = 20
 
     @property
     def tzinfo(self) -> ZoneInfo:
@@ -152,21 +154,20 @@ def load_config(path: str | Path = "config.yaml", *, env: dict[str, str] | None 
     ZoneInfo(timezone_name)
 
     policies: dict[GroupType, SummaryPolicy] = {}
-    for name, policy in _required(raw, "summary_policy").items():
+    for name, policy in raw.get("summary_policy", {}).items():
         group_type = GroupType(name)
         policies[group_type] = SummaryPolicy(
             max_messages=int(_required(policy, "max_messages")),
             idle_minutes=int(_required(policy, "idle_minutes")),
             max_window_hours=int(_required(policy, "max_window_hours")),
         )
-    if set(policies) != set(GroupType):
-        raise ValueError("summary_policy must define course, academic and casual")
+
 
     groups = tuple(
         GroupConfig(
             id=str(_required(item, "id")),
             name=str(_required(item, "name")),
-            type=GroupType(_required(item, "type")),
+            type=GroupType(item.get("type", "casual")),
             enabled=bool(item.get("enabled", True)),
             max_messages=item.get("max_messages"),
             idle_minutes=item.get("idle_minutes"),
@@ -183,13 +184,6 @@ def load_config(path: str | Path = "config.yaml", *, env: dict[str, str] | None 
 
     fallback_raw = llm.get("fallback")
     email_provider = str(email_raw.get("provider", "smtp")).strip().lower()
-    if email_provider not in {"mailjet", "smtp"}:
-        raise ValueError("email.provider must be mailjet or smtp")
-    if email_provider == "smtp":
-        for key in ("host", "from_address", "to_address"):
-            _required(smtp_raw, key)
-    else:
-        _required(mailjet_raw, "from_address")
     return AppConfig(
         timezone=timezone_name,
         daily_email_time=str(app.get("daily_email_time", "22:30")),
@@ -204,6 +198,8 @@ def load_config(path: str | Path = "config.yaml", *, env: dict[str, str] | None 
         log_retention_days=int(logging_raw.get("retention_days", 14)),
         primary_llm=_endpoint(_required(llm, "primary")),
         fallback_llm=_endpoint(fallback_raw) if fallback_raw else None,
+        topic_close_minutes=max(1,int(raw.get("topics", {}).get("close_minutes", 3))),
+        topic_idle_minutes=max(1,int(raw.get("topics", {}).get("idle_minutes", 20))),
         summary_policies=policies,
         groups=groups,
         smtp=SMTPConfig(

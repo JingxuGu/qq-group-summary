@@ -20,6 +20,10 @@ class LLMError(RuntimeError):
     pass
 
 
+class LocalModelUnavailable(LLMError):
+    """Safe, user-visible diagnostics for a local model generation attempt."""
+
+
 @dataclass(slots=True)
 class OpenAICompatibleProvider:
     name: str

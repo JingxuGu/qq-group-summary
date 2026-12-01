@@ -1,0 +1,9 @@
+[Unit]
+Description=Folio workspace provisioning request
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/folio-provision.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=90
+UMask=0077

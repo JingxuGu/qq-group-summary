@@ -1,26 +1,25 @@
 from __future__ import annotations
 
+import os
+import secrets
+
 from dataclasses import dataclass
 from contextlib import asynccontextmanager
-import asyncio
-import html
-import secrets
 from pathlib import Path
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 
 from app.api import create_app
 from app.config import AppConfig, load_config
-from app.digest.service import DigestService
 from app.ingestion.service import IngestionService
 from app.jobs.scheduler import build_scheduler
 from app.llm.failover import FailoverLLM
 from app.llm.provider import provider_from_config
-from app.mail.factory import mail_sender_from_config
 from app.qq_login import NapCatWebUIGateway
 from app.storage.database import Database
-from app.subscription import add_unsubscribe_footer
+from app.qq_media import QQMedia
+from app.summarizer.conversation import answer_followup, requests_preference
 from app.summarizer.service import SummaryService
 
 
@@ -29,7 +28,6 @@ class Runtime:
     config: AppConfig
     database: Database
     summarizer: SummaryService
-    digest: DigestService
     scheduler: AsyncIOScheduler
     app: FastAPI
 
@@ -39,10 +37,6 @@ def build_runtime(config_path: str | Path = "config.yaml") -> Runtime:
     database = Database(config.database)
     database.migrate()
     database.set_setting("raw_message_retention_days", str(config.raw_message_retention_days))
-    database.set_setting_if_absent("subscription_email", config.email_default_to_address)
-    database.set_setting_if_absent("daily_email_time", config.daily_email_time)
-    # Existing config values are suggestions only. Email starts after explicit web consent.
-    database.set_setting_if_absent("subscription_active", "0")
     primary = provider_from_config(config.primary_llm, config.api_key_for(config.primary_llm))
     fallback = None
     fallback_retries = 0
@@ -61,18 +55,26 @@ def build_runtime(config_path: str | Path = "config.yaml") -> Runtime:
     prompt_directory = root / "prompts"
     if not prompt_directory.exists():
         prompt_directory = code_root / "prompts"
-    summarizer = SummaryService(database, config, llm, prompt_directory)
-    mailer = mail_sender_from_config(config)
-    public_host = "127.0.0.1" if config.host in {"0.0.0.0", "::"} else config.host
-    public_base_url = config.public_base_url or f"http://{public_host}:{config.port}"
-    digest = DigestService(
-        database, config, summarizer, mailer, public_base_url=public_base_url
-    )
-    scheduler = build_scheduler(config, database, summarizer, digest)
+    account_root = os.environ.get("FOLIO_ACCOUNTS_DIR")
+    summary_llm = llm
+    router_llm = None
+    if account_root:
+        from app.accounts import Accounts
+        from app.account_models import PersonalLLM
+
+        accounts = Accounts(Path(account_root))
+        uid = int(os.environ["FOLIO_ACCOUNT_ID"])
+        llm = PersonalLLM(accounts, uid)
+        summary_llm = PersonalLLM(accounts, uid, summary_fallback=True)
+        router_llm = PersonalLLM(accounts, uid, local_only=True)
+    media = QQMedia(config.env)
+    summarizer = SummaryService(database, config, summary_llm, prompt_directory, router_llm=router_llm, media=media)
+    scheduler = build_scheduler(config, database, summarizer)
     ingestion = IngestionService(database)
     qq_login_gateway = NapCatWebUIGateway(
         config.napcat_webui_url, config.napcat_webui_token
     ) if config.napcat_webui_token else None
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         if not scheduler.running:
@@ -83,44 +85,6 @@ def build_runtime(config_path: str | Path = "config.yaml") -> Runtime:
             if scheduler.running:
                 scheduler.shutdown(wait=False)
 
-    def update_delivery_schedule(value: str) -> None:
-        from apscheduler.triggers.cron import CronTrigger
-
-        hour, minute = (int(part) for part in value.split(":"))
-        scheduler.reschedule_job(
-            "daily_digest", trigger=CronTrigger(hour=hour, minute=minute, timezone=config.tzinfo)
-        )
-
-    async def send_subscription_confirmation(
-        email: str, daily_time: str, unsubscribe_url: str
-    ) -> None:
-        subject = "QQ 群聊日报订阅成功"
-        text = (
-            "你的 QQ 群聊日报订阅已生效。\n\n"
-            f"收件地址：{email}\n"
-            f"每日发送时间：{daily_time}（{config.timezone}）\n\n"
-            "这是订阅确认邮件，不包含任何群聊内容。"
-        )
-        escaped_email = html.escape(email)
-        escaped_time = html.escape(daily_time)
-        escaped_timezone = html.escape(config.timezone)
-        body = (
-            "<h2>QQ 群聊日报订阅成功</h2>"
-            "<p>你的日报订阅已经生效。</p>"
-            f"<p><strong>收件地址：</strong>{escaped_email}<br>"
-            f"<strong>每日发送时间：</strong>{escaped_time}（{escaped_timezone}）</p>"
-            "<p>这是订阅确认邮件，不包含任何群聊内容。</p>"
-        )
-        text, body = add_unsubscribe_footer(text, body, unsubscribe_url)
-        await asyncio.to_thread(
-            mailer.send,
-            subject=subject,
-            text=text,
-            html=body,
-            delivery_key=f"subscription-{secrets.token_hex(12)}",
-            to_address=email,
-        )
-
     app = create_app(
         database=database,
         ingestion=ingestion,
@@ -128,17 +92,31 @@ def build_runtime(config_path: str | Path = "config.yaml") -> Runtime:
         scheduler_running=lambda: scheduler.running,
         lifespan=lifespan,
         web_directory=code_root / "web",
+        qq_media=media,
         napcat_webui_url=config.napcat_webui_url,
         qq_login_gateway=qq_login_gateway,
         allow_user_writes=config.host in {"127.0.0.1", "::1", "localhost"},
-        update_delivery_schedule=update_delivery_schedule,
+        followup_answer=lambda detail,question: answer_followup(llm,detail,question),
+        preference_editor=summarizer.edit_preference,
+        preference_requested=lambda question: requests_preference(summarizer.router.llm, question),
         summarize_now=lambda: summarizer.summarize_due_groups(force=True),
-        send_subscription_confirmation=send_subscription_confirmation,
-        public_base_url=public_base_url,
-        mailjet_webhook_username=config.mailjet_webhook_username,
-        mailjet_webhook_password=config.mailjet_webhook_password,
     )
-    app.state.runtime = None
-    runtime = Runtime(config, database, summarizer, digest, scheduler, app)
+    if account_root:
+        gate_dir = Path(account_root) if os.environ["FOLIO_ACCOUNT_ID"] == "1" else root
+        gate = (gate_dir / "backend.key").read_bytes().strip()
+        if not gate:
+            raise RuntimeError("Missing internal portal credential")
+
+        @app.middleware("http")
+        async def private_backend(request: Request, call_next):
+            path = request.url.path
+            bridge_write = request.method == "POST" and path in {
+                "/api/v1/messages", "/api/v1/bridge/status", "/api/v1/bridge/groups", "/api/v1/bridge/activity",
+            }
+            if not bridge_write and path not in {"/health/ready", "/health/live"}:
+                if not secrets.compare_digest(gate, request.headers.get("X-Folio-Backend", "").encode()):
+                    return Response(status_code=403)
+            return await call_next(request)
+    runtime = Runtime(config, database, summarizer, scheduler, app)
     app.state.runtime = runtime
     return runtime

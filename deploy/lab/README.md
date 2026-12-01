@@ -1,16 +1,28 @@
-# lab-server-jingxugu 部署
+# 实验室部署与维护
 
-在服务器准备一个新的 /home/jingxugu/qq-group-summary 目录，归运行服务的普通用户所有。部署当前工作区的 app、web、prompts、deploy、pyproject.toml、.env.example、config.example.yaml 和 koishi 的 src、package*.json、tsconfig.json。不要复制 Windows 的 .env、config.yaml、数据库或 QQ 登录目录。
+公网请求从 Cloudflare Tunnel 到达 Folio 的 HTTPS 门户，再由门户按网站会话转发到对应工作区。用户可直接在[账号页面](https://summary.jingxugu.com/login)登录或注册。
 
-安装 Python 3.11+（含 venv）、Node 22、npm 和 Supervisor 后，以服务用户在该目录执行：
+| 组件 | 当前实验室配置 |
+|---|---|
+| 公网入口 | `summary.jingxugu.com`，通过 `jingxugu-api` 隧道发布 |
+| 网站门户 | `folio-portal.service`，源站 `https://10.48.9.41:18766` |
+| 源站信任 | 隧道通过 `/etc/folio/portal-ca.pem` 校验源站证书。更新源站证书时同步更新此文件 |
+| 所有者工作区 | `qq-group-summary.service`，回环端口 18765 |
+| 其他用户 | 由 `folio-provision.socket` 按需创建工作区和 QQ 桥接，详见[账号配置](ACCOUNTS.md) |
+
+## 更新现有实例
+
+项目目录为 `/home/jingxugu/qq-group-summary`。先对 SQLite 做一致性备份，并保留本机配置、账号加密密钥和 QQ 登录卷。运行 Python 测试和 Koishi 类型检查后，按改动范围更新门户、工作区或桥接服务。改动 Koishi 时先重新构建，再重启使用该代码的桥接实例。服务定义位于本目录，开发检查命令见[维护指南](../../AGENTS.md)。
+
+## 验证与排障
 
 ```sh
-QQ_GROUP_SUMMARY_APP_DIR="$PWD" sh deploy/linux/install-app.sh
-(cd koishi && npm ci && npm run build)
+systemctl is-active folio-portal qq-group-summary qq-summary-bridge new-api-cloudflared
+curl --cacert /etc/folio/portal-ca.pem -fsS -o /dev/null https://10.48.9.41:18766/login
+curl -sS -o /dev/null -w '%{http_code}\n' https://summary.jingxugu.com/login
+curl -sS -o /dev/null -w '%{http_code}\n' https://summary.jingxugu.com/api/v1/summaries
 ```
 
-在生成的 .env 中填写 TOKEN_LINK_API_KEY、MAILJET_API_KEY、MAILJET_SECRET_KEY 和小号的 QQ_ACCOUNT_ID。用 openssl rand -hex 32 生成 MESSAGE_INGEST_TOKEN 替换模板值。在服务器的 NapCat 中登录已加入目标群的小号，启用监听 127.0.0.1:3001 的 Universal 正向 WebSocket，将其 token 填入 ONEBOT_ACCESS_TOKEN。按需填写 NAPCAT_WEBUI_TOKEN。模型名取自服务商截图，可在 config.yaml 中按实际可用模型修改。
+公网登录页应返回 200，匿名摘要请求应返回 401。登录后用测试群验证扫码、订阅、接收消息和生成摘要。
 
-确认 NapCat 在线后，将 deploy/linux/supervisor 下的两个配置装入本机 Supervisor 的 include 目录，在两个 program 段中设置 user 为上述服务用户，再运行 supervisorctl reread 和 supervisorctl update。两个进程均应显示 RUNNING。
-
-从自己的电脑运行 ssh -L 8765:127.0.0.1:8765 lab-server-jingxugu，打开 http://127.0.0.1:8765/ui，选择群及类型并保存。在 Delivery 填写收件邮箱、勾选订阅并保存。检查确认邮件，再用一条新群消息测试立即总结。默认每天 22:30（UTC+8）发送有新内容的日报。使用本地转发时，邮件中的本机退订链接也需要打开隧道。若已有可用的 HTTPS 服务入口，在 app.public_base_url 设置其地址。
+仅原图返回 502 时，先检查对应账号在 **Connect QQ** 的实际登录状态。原图按需从 QQ 获取，容器运行正常时 QQ 会话仍可能离线。整个站点无法打开时，分别检查门户、隧道以及源站证书。

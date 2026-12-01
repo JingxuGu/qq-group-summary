@@ -1,0 +1,17 @@
+[Unit]
+Description=Folio authenticated HTTPS workspace
+After=network-online.target qq-group-summary.service
+Wants=network-online.target
+[Service]
+User=jingxugu
+WorkingDirectory=/home/jingxugu/qq-group-summary
+ExecStart=/home/jingxugu/qq-group-summary/.venv/bin/uvicorn app.portal:app --host 10.48.9.41 --port 18766 --ssl-certfile data/accounts/tls.crt --ssl-keyfile data/accounts/tls.key --no-proxy-headers --no-access-log
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home/jingxugu/qq-group-summary/data/accounts
+PrivateTmp=yes
+UMask=0077
+[Install]
+WantedBy=multi-user.target

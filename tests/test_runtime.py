@@ -15,3 +15,7 @@ def test_runtime_builds_database_and_persists_retention_setting(tmp_path, monkey
     assert len(runtime.database.configured_groups()) == 0
     assert runtime.scheduler.running is False
     assert runtime.app.title == "QQ Group Summary"
+    assert {job.id for job in runtime.scheduler.get_jobs()} == {"summarize", "cleanup"}
+    routes = {route.path for route in runtime.app.routes}
+    assert "/api/v1/subscription" not in routes
+    assert "/api/v1/mailjet/events" not in routes

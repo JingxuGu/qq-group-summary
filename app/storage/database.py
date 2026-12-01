@@ -9,10 +9,10 @@ from pathlib import Path
 from typing import Iterator, Sequence
 
 from app.config import GroupConfig
-from app.models import GroupType, IncomingMessage, IngestResult, NormalizedMessage, StoredMessage
+from app.models import SummaryMode, GroupType, IncomingMessage, IngestResult, NormalizedMessage, StoredMessage
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 11
 
 
 class Database:
@@ -160,7 +160,23 @@ class Database:
                     ON email_consents(email, consented_at);
                 """
             )
+            db.execute("""CREATE TABLE IF NOT EXISTS summary_generation_errors(
+                message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+                stage TEXT NOT NULL, reason TEXT NOT NULL)""")
             group_columns = {row[1] for row in db.execute("PRAGMA table_info(groups)").fetchall()}
+            db.execute("""CREATE TABLE IF NOT EXISTS summary_conversation(
+                batch_id INTEGER NOT NULL REFERENCES summary_batches(id) ON DELETE CASCADE,
+                turn INTEGER NOT NULL, request_id TEXT NOT NULL, question TEXT NOT NULL,
+                answer TEXT NOT NULL, basis TEXT NOT NULL, citations TEXT NOT NULL,
+                PRIMARY KEY(batch_id,turn), UNIQUE(batch_id,request_id))""")
+            if "selection" not in {r[1] for r in db.execute("PRAGMA table_info(summary_conversation)")}:
+                db.execute("ALTER TABLE summary_conversation ADD COLUMN selection TEXT")
+            db.execute("""CREATE TABLE IF NOT EXISTS group_preferences(
+                group_id INTEGER PRIMARY KEY REFERENCES groups(id),
+                instructions TEXT NOT NULL, research INTEGER NOT NULL, revision INTEGER NOT NULL)""")
+            if "summary_mode" not in group_columns:
+                db.execute("ALTER TABLE groups ADD COLUMN summary_mode TEXT NOT NULL DEFAULT 'brief' "
+                           "CHECK(summary_mode IN ('brief','detailed'))")
             if "last_message_at" not in group_columns:
                 db.execute("ALTER TABLE groups ADD COLUMN last_message_at TEXT")
             if "available" not in group_columns:
@@ -168,8 +184,32 @@ class Database:
             summary_columns = {
                 row[1] for row in db.execute("PRAGMA table_info(summary_batches)").fetchall()
             }
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS topics(
+                    id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL REFERENCES groups(id),
+                    title TEXT NOT NULL,last_at TEXT NOT NULL,closed INTEGER NOT NULL DEFAULT 0,
+                    version INTEGER NOT NULL DEFAULT 0,batch_id INTEGER UNIQUE REFERENCES summary_batches(id))
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS expired_topic_refs(
+                    group_id INTEGER NOT NULL REFERENCES groups(id), qq_message_id TEXT NOT NULL,
+                    topic_id INTEGER NOT NULL REFERENCES topics(id), PRIMARY KEY(group_id,qq_message_id))
+            """)
+            message_columns = {r[1] for r in db.execute("PRAGMA table_info(messages)")}
+            if "image_ocr" not in message_columns:
+                db.execute("ALTER TABLE messages ADD COLUMN image_ocr TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_messages_group_time ON messages(group_id,sent_at,id)")
+            if "topic_id" not in message_columns:
+                db.execute("ALTER TABLE messages ADD COLUMN topic_id INTEGER REFERENCES topics(id)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_topic_messages ON messages(topic_id,sent_at,id)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_topic_pending ON messages(group_id,topic_id,sent_at,id) "
+                       "WHERE is_noise=0 AND summary_batch_id IS NULL")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_topic_group ON topics(group_id,last_at)")
+            if "read_at" not in summary_columns:
+                db.execute("ALTER TABLE summary_batches ADD COLUMN read_at TEXT")
             if "archived_at" not in summary_columns:
                 db.execute("ALTER TABLE summary_batches ADD COLUMN archived_at TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_batch_messages ON messages(summary_batch_id, sent_at, id)")
             db.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                 (SCHEMA_VERSION, _utc_now()),
@@ -224,18 +264,45 @@ class Database:
             ).fetchone()
         return bool(row["enabled"])
 
+    def preference(self, qq_group_id):
+        with self.connect() as db:
+            row = db.execute("""SELECT coalesce(p.instructions,'') instructions,coalesce(p.research,0) research,
+                                coalesce(p.revision,0) revision FROM groups g LEFT JOIN group_preferences p
+                                ON p.group_id=g.id WHERE g.qq_group_id=?""", (qq_group_id,)).fetchone()
+        if row is None:
+            raise UnknownGroupError(qq_group_id)
+        return dict(row) | {"research": bool(row["research"])}
+
+    def save_preference(self, qq_group_id, revision, preference):
+        with self.transaction() as db:
+            group = db.execute("SELECT id FROM groups WHERE qq_group_id=?", (qq_group_id,)).fetchone()
+            if group is None:
+                raise UnknownGroupError(qq_group_id)
+            return self._write_preference(db, group["id"], revision, preference)
+
+    @staticmethod
+    def _write_preference(db, group_id, revision, preference):
+        current = db.execute("SELECT revision FROM group_preferences WHERE group_id=?", (group_id,)).fetchone()
+        if revision != (current["revision"] if current else 0):
+            return False
+        db.execute("""INSERT INTO group_preferences(group_id,instructions,research,revision) VALUES(?,?,?,?)
+                      ON CONFLICT(group_id) DO UPDATE SET instructions=excluded.instructions,
+                      research=excluded.research,revision=excluded.revision""",
+                   (group_id,preference.instructions,int(preference.research),revision+1))
+        return True
+
     def available_groups(self) -> list[dict[str, object]]:
         with self.connect() as db:
             rows = db.execute(
                 """
-                SELECT qq_group_id,name,type,enabled,last_message_at
+                SELECT qq_group_id,name,summary_mode,enabled,last_message_at
                 FROM groups WHERE available=1
                 ORDER BY last_message_at IS NULL,last_message_at DESC,name COLLATE NOCASE,qq_group_id
                 """
             ).fetchall()
         return [dict(row) | {"enabled": bool(row["enabled"])} for row in rows]
 
-    def replace_group_subscriptions(self, groups: Sequence[tuple[str, GroupType]]) -> None:
+    def replace_group_subscriptions(self, groups: Sequence[tuple[str, SummaryMode | None]]) -> None:
         ids = [group_id for group_id, _ in groups]
         if len(ids) != len(set(ids)):
             raise ValueError("group ids must be unique")
@@ -248,10 +315,10 @@ class Database:
                 if found != len(ids):
                     raise UnknownGroupError("one or more groups are unavailable")
             db.execute("UPDATE groups SET enabled=0,updated_at=? WHERE enabled=1", (_utc_now(),))
-            for qq_group_id, group_type in groups:
+            for qq_group_id, mode in groups:
                 db.execute(
-                    "UPDATE groups SET enabled=1,type=?,updated_at=? WHERE qq_group_id=?",
-                    (group_type.value, _utc_now(), qq_group_id),
+                    "UPDATE groups SET enabled=1,summary_mode=COALESCE(?,summary_mode),updated_at=? WHERE qq_group_id=?",
+                    (mode, _utc_now(), qq_group_id),
                 )
 
     def sync_groups(self, groups: Sequence[GroupConfig]) -> None:
@@ -298,16 +365,16 @@ class Database:
             )
             return IngestResult(int(cursor.lastrowid), False, is_noise)
 
-    def pending_messages(self, group_id: int) -> list[StoredMessage]:
+    def pending_messages(self, group_id: int, topic_id: int | None = None, limit: int = -1) -> list[StoredMessage]:
         with self.connect() as db:
             rows = db.execute(
                 """
                 SELECT m.*, g.qq_group_id, g.name AS group_name, g.type AS group_type
                 FROM messages m JOIN groups g ON g.id=m.group_id
                 WHERE m.group_id=? AND m.summary_batch_id IS NULL AND m.is_noise=0
-                ORDER BY m.sent_at, m.id
+                AND (? IS NULL OR m.topic_id=?) ORDER BY m.sent_at, m.id LIMIT ?
                 """,
-                (group_id,),
+                (group_id, topic_id, topic_id, limit),
             ).fetchall()
         return [_stored_message(row) for row in rows]
 
@@ -332,6 +399,8 @@ class Database:
         provider: str,
         model: str,
         attempts: int,
+        topic: sqlite3.Row | None = None,
+        update: dict | None = None,
         notifications: Sequence[dict[str, str | None]] = (),
     ) -> int:
         if not messages:
@@ -345,17 +414,40 @@ class Database:
             ).fetchone()[0]
             if available != len(message_ids):
                 raise ConcurrentSummaryError("one or more messages were already summarized")
-            cursor = db.execute(
-                """
-                INSERT INTO summary_batches(
-                  group_id,started_at,ended_at,message_count,summary_json,knowledge_tags_json,
-                  provider,model,attempts,status,created_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,'pending',?)
-                """,
-                (group_id, _iso(messages[0].sent_at), _iso(messages[-1].sent_at), len(messages),
-                 summary_json, tags_json, provider, model, attempts, _utc_now()),
-            )
-            batch_id = int(cursor.lastrowid)
+            if topic is not None:
+                changed = db.execute("UPDATE topics SET version=version+1 WHERE id=? AND version=?",
+                                     (topic["id"],topic["version"])).rowcount
+                if not changed:
+                    raise ConcurrentSummaryError("Topic changed during generation")
+            if topic is not None and topic["batch_id"] is not None:
+                batch_id = topic["batch_id"]
+                previous = db.execute("SELECT summary_json,archived_at FROM summary_batches WHERE id=?", (batch_id,)).fetchone()
+                if previous["archived_at"] is not None:
+                    raise ConcurrentSummaryError("Summary archived during update")
+                record = json.loads(previous["summary_json"])
+                record.setdefault("updates", []).append({"at":_iso(messages[-1].sent_at),"text":update["text"],
+                                                        "provider":provider,"model":model,
+                                                        "used_fallback":update.get("used_fallback",False)}
+                    | ({"research_notes":update["research_notes"]} if update.get("research_notes") else {}))
+                db.execute("""UPDATE summary_batches SET summary_json=?,message_count=message_count+?,
+                              started_at=min(started_at,?),ended_at=max(ended_at,?),
+                              read_at=CASE WHEN ? THEN NULL ELSE read_at END WHERE id=?""",
+                           (json.dumps(record,ensure_ascii=False),len(messages),_iso(messages[0].sent_at),
+                            _iso(messages[-1].sent_at),update["material"],batch_id))
+            else:
+                cursor = db.execute(
+                    """
+                    INSERT INTO summary_batches(
+                      group_id,started_at,ended_at,message_count,summary_json,knowledge_tags_json,
+                      provider,model,attempts,status,created_at
+                    ) VALUES(?,?,?,?,?,?,?,?,?,'pending',?)
+                    """,
+                    (group_id, _iso(messages[0].sent_at), _iso(messages[-1].sent_at), len(messages),
+                     summary_json, tags_json, provider, model, attempts, _utc_now()),
+                )
+                batch_id = int(cursor.lastrowid)
+                if topic is not None:
+                    db.execute("UPDATE topics SET batch_id=? WHERE id=?", (batch_id,topic["id"]))
             db.execute(
                 f"UPDATE messages SET summary_batch_id=? WHERE id IN ({placeholders})",
                 [batch_id, *message_ids],
@@ -608,24 +700,73 @@ class Database:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def record_generation_error(self, message_id, stage, reason):
+        with self.transaction() as db:
+            db.execute("""INSERT INTO summary_generation_errors(message_id,stage,reason)
+                          SELECT id,?,? FROM messages WHERE id=? AND summary_batch_id IS NULL
+                          ON CONFLICT(message_id) DO UPDATE SET stage=excluded.stage,reason=excluded.reason""",
+                       (stage, reason, message_id))
+
+    def pending_generation_errors(self, qq_group_id=None):
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT DISTINCT g.name AS group_name, g.qq_group_id, e.stage, e.reason
+                FROM summary_generation_errors e JOIN messages m ON m.id=e.message_id
+                JOIN groups g ON g.id=m.group_id
+                WHERE g.enabled AND g.available AND m.is_noise=0 AND m.summary_batch_id IS NULL
+                  AND (e.stage='summary' OR m.topic_id IS NULL)
+                  AND (? IS NULL OR g.qq_group_id=?)
+                ORDER BY g.name,e.stage
+            """,(qq_group_id,qq_group_id))
+            return [dict(row) for row in rows]
+
+    def reading_groups(self):
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT g.qq_group_id, g.name, count(b.id) AS total,
+                       count(b.id) FILTER (WHERE b.read_at IS NULL) AS unread
+                FROM groups g LEFT JOIN summary_batches b ON b.group_id=g.id AND b.archived_at IS NULL
+                GROUP BY g.id HAVING g.enabled=1 OR count(b.id)>0
+                ORDER BY max(b.ended_at) DESC, g.name, g.id
+            """).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_summary_read(self, batch_id, expected_count=None):
+        with self.transaction() as db:
+            return db.execute("""
+                UPDATE summary_batches SET read_at=COALESCE(read_at, ?)
+                WHERE id=? AND archived_at IS NULL AND (? IS NULL OR message_count=?)
+            """, (_utc_now(), batch_id, expected_count, expected_count)).rowcount == 1
+
     def summary_feed(
         self, *, group_type: str | None, qq_group_id: str | None, limit: int,
-        compact: bool = False,
+        compact: bool = False, before_id: int | None = None, summary_mode: str | None = None,
+        is_read: bool | None = None,
     ) -> list[dict[str, object]]:
+        # Batches created before mode selection used the full, sectioned summary format.
+        mode_sql = "COALESCE(json_extract(b.summary_json, '$.mode'), 'detailed')"
         clauses = ["b.archived_at IS NULL"]
         parameters: list[object] = []
+        if is_read is not None:
+            clauses.append("b.read_at IS NOT NULL" if is_read else "b.read_at IS NULL")
+        if summary_mode is not None:
+            clauses.append(f"{mode_sql}=?")
+            parameters.append(summary_mode)
         if group_type:
             clauses.append("g.type=?")
             parameters.append(group_type)
         if qq_group_id:
             clauses.append("g.qq_group_id=?")
             parameters.append(qq_group_id)
+        if before_id is not None:
+            clauses.append("(b.ended_at, b.id) < (SELECT ended_at, id FROM summary_batches WHERE id=?)")
+            parameters.append(before_id)
         parameters.append(limit)
         with self.connect() as db:
             rows = db.execute(
                 f"""
-                SELECT b.id,b.started_at,b.ended_at,b.message_count,b.summary_json,
-                       b.knowledge_tags_json,b.status,b.created_at,
+                SELECT b.id,b.started_at,b.ended_at,b.message_count,b.summary_json,b.provider,b.model,
+                       b.knowledge_tags_json,b.status,b.created_at,b.read_at,{mode_sql} AS summary_mode,
                        g.qq_group_id,g.name AS group_name,g.type AS group_type
                 FROM summary_batches b JOIN groups g ON g.id=b.group_id
                 WHERE {' AND '.join(clauses)}
@@ -637,7 +778,7 @@ class Database:
             return [
                 {key: row[key] for key in (
                     "id", "started_at", "ended_at", "message_count", "status", "created_at",
-                    "qq_group_id", "group_name", "group_type",
+                    "qq_group_id", "group_name", "group_type", "summary_mode", "read_at",
                 )}
                 for row in rows
             ]
@@ -649,24 +790,97 @@ class Database:
             for row in rows
         ]
 
-    def summary_detail(self, batch_id: int) -> dict[str, object] | None:
+    def reading_order(self, group_id=None, summary_mode=None):
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT b.id FROM summary_batches b JOIN groups g ON g.id=b.group_id
+                WHERE b.archived_at IS NULL AND (? IS NULL OR g.qq_group_id=?)
+                  AND (? IS NULL OR coalesce(json_extract(b.summary_json,'$.mode'),'detailed')=?)
+                ORDER BY b.ended_at DESC, b.id DESC
+            """, (group_id, group_id, summary_mode, summary_mode))
+            return [row["id"] for row in rows]
+
+    def summary_detail(self, batch_id: int, *, sources: bool = False) -> dict[str, object] | None:
         with self.connect() as db:
             row = db.execute(
                 """
-                SELECT b.id,b.started_at,b.ended_at,b.message_count,b.summary_json,
-                       b.knowledge_tags_json,b.status,b.created_at,
+                SELECT b.id,b.started_at,b.ended_at,b.message_count,b.summary_json,b.provider,b.model,
+                       b.knowledge_tags_json,b.status,b.created_at,b.read_at,
                        g.qq_group_id,g.name AS group_name,g.type AS group_type
                 FROM summary_batches b JOIN groups g ON g.id=b.group_id
                 WHERE b.id=? AND b.archived_at IS NULL
                 """,
                 (batch_id,),
             ).fetchone()
-        if row is None:
-            return None
-        return dict(row) | {
+            if row is None:
+                return None
+            extra = {}
+            if sources:
+                messages = db.execute("""
+                    SELECT id,sender_id,sender_name,sent_at,text,segments_json FROM messages
+                    WHERE summary_batch_id=? ORDER BY sent_at,id
+                """, (batch_id,)).fetchall()
+                status = db.execute("SELECT value FROM settings WHERE key='qq_connection_status'").fetchone()
+                own_id = json.loads(status["value"]).get("qq_id") if status else None
+                turns = db.execute("SELECT * FROM summary_conversation WHERE batch_id=? ORDER BY turn",(batch_id,))
+                extra["conversation"] = [self._turn(row) for row in turns]
+                extra["messages"] = [self._source_message(message) | {"outgoing": message["sender_id"] == own_id}
+                                     for message in messages]
+        return dict(row) | extra | {
             "summary": json.loads(row["summary_json"]),
             "knowledge_tags": json.loads(row["knowledge_tags_json"]),
         }
+
+    def summary_image(self, batch_id, message_id, index):
+        with self.connect() as db:
+            row = db.execute("""
+                SELECT m.qq_message_id,m.sender_id,g.qq_group_id,m.segments_json FROM messages m
+                JOIN summary_batches b ON b.id=m.summary_batch_id AND b.group_id=m.group_id
+                JOIN groups g ON g.id=b.group_id
+                WHERE b.id=? AND b.archived_at IS NULL AND m.id=?
+            """, (batch_id, message_id)).fetchone()
+        if row and 0 <= index < sum(s["type"] == "image" for s in json.loads(row["segments_json"])):
+            return row
+        return None
+
+    @staticmethod
+    def _source_message(row):
+        # Pure text can retain its original spacing. Mixed messages use the stored
+        # display text with mentions and attachment placeholders.
+        segments = json.loads(row["segments_json"])
+        text = row["text"]
+        if segments and all(part.get("type") == "text" for part in segments):
+            text = "".join(str(part["data"].get("text", "")) for part in segments)
+        return {key: row[key] for key in ("id", "sender_id", "sender_name", "sent_at")} | {"text": text,
+                "image_count": sum(s["type"] == "image" for s in segments)}
+
+    @staticmethod
+    def _turn(row):
+        return {k:row[k] for k in ("turn","request_id","question","answer","basis")} | {
+            "citations":json.loads(row["citations"]), "selection":json.loads(row["selection"] or "null")}
+
+    def save_followup(self, batch_id, request_id, previous_turn, question, answer, selection=None, preference=None):
+        with self.transaction() as db:
+            batch = db.execute("SELECT group_id FROM summary_batches WHERE id=? AND archived_at IS NULL",(batch_id,)).fetchone()
+            if batch is None:
+                return None
+            previous = db.execute("SELECT * FROM summary_conversation WHERE batch_id=? AND request_id=?",
+                                  (batch_id,request_id)).fetchone()
+            if previous:
+                if previous["question"] != question or self._turn(previous)["selection"] != selection:
+                    raise ConcurrentSummaryError("Request already used")
+                return self._turn(previous)
+            last = db.execute("SELECT coalesce(max(turn),0) FROM summary_conversation WHERE batch_id=?",
+                              (batch_id,)).fetchone()[0]
+            if last != previous_turn:
+                raise ConcurrentSummaryError("Conversation changed")
+            if preference is not None and not self._write_preference(db, batch["group_id"], *preference):
+                raise ConcurrentSummaryError("Group preference changed")
+            turn = last+1
+            db.execute("INSERT INTO summary_conversation(batch_id,turn,request_id,question,answer,basis,citations,selection) "
+                       "VALUES(?,?,?,?,?,?,?,?)",(batch_id,turn,request_id,question,answer["answer"],answer["basis"],
+                                                json.dumps(answer["citations"]), json.dumps(selection, ensure_ascii=False)))
+            return {"turn":turn,"request_id":request_id,"question":question,"selection":selection,**answer}
 
     def archive_summary_feed(self) -> int:
         with self.transaction() as db:
@@ -674,6 +888,9 @@ class Database:
                 "UPDATE summary_batches SET archived_at=? WHERE archived_at IS NULL",
                 (_utc_now(),),
             )
+            db.execute("""UPDATE messages SET topic_id=NULL WHERE summary_batch_id IS NULL AND topic_id IN
+                          (SELECT t.id FROM topics t JOIN summary_batches b ON b.id=t.batch_id
+                           WHERE b.archived_at IS NOT NULL)""")
             return int(cursor.rowcount)
 
     def message_feed(
@@ -806,6 +1023,13 @@ class Database:
 
     def cleanup_summarized_messages(self, *, before: datetime) -> int:
         with self.transaction() as db:
+            # Late QQ quotes still resolve after raw text and sender information expire.
+            db.execute("""
+                INSERT OR IGNORE INTO expired_topic_refs(group_id,qq_message_id,topic_id)
+                SELECT m.group_id,m.qq_message_id,m.topic_id FROM messages m
+                JOIN summary_batches b ON b.id=m.summary_batch_id
+                WHERE m.topic_id IS NOT NULL AND m.sent_at<? AND b.archived_at IS NULL
+            """, (_iso(before),))
             cursor = db.execute(
                 "DELETE FROM messages WHERE sent_at < ? AND summary_batch_id IS NOT NULL",
                 (_iso(before),),
@@ -904,7 +1128,7 @@ def _stored_message(row: sqlite3.Row) -> StoredMessage:
     return StoredMessage(
         id=row["id"], qq_message_id=row["qq_message_id"], group_id=row["group_id"],
         qq_group_id=row["qq_group_id"], group_name=row["group_name"],
-        group_type=GroupType(row["group_type"]), sender_id=row["sender_id"],
+        image_ocr=row["image_ocr"], group_type=GroupType(row["group_type"]), sender_id=row["sender_id"],
         sender_name=row["sender_name"], message_type=row["message_type"], text=row["text"],
         attachment_title=row["attachment_title"], url=row["url"],
         sent_at=datetime.fromisoformat(row["sent_at"]), received_at=datetime.fromisoformat(row["received_at"]),

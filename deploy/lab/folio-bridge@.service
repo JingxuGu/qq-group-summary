@@ -1,0 +1,14 @@
+[Unit]
+Description=Folio personal QQ bridge %i
+After=network.target folio-workspace@%i.service
+[Service]
+User=jingxugu
+WorkingDirectory=/home/jingxugu/qq-group-summary/koishi
+ExecStart=/home/jingxugu/qq-group-summary/tools/node/bin/node --env-file=../data/accounts/workspaces/%i/.env ../deploy/lab/bridge-connect.cjs
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+[Install]
+WantedBy=multi-user.target

@@ -18,3 +18,9 @@ logs/
 koishi/node_modules/
 koishi/lib/
 deploy/astralgocq/
+
+# Private workspace state and host-local deployment artifacts
+/data/
+/napcat/
+/tools/
+/source.tar.gz

@@ -1,4 +1,3 @@
-import base64
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -76,150 +75,6 @@ async def test_api_rejects_unconfigured_group(tmp_path):
             "/api/v1/messages", json=payload("999"), headers={"Authorization": "Bearer secret"}
         )
     assert response.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_user_can_update_email_subscription_on_localhost(tmp_path):
-    database = Database(tmp_path / "db.sqlite")
-    database.migrate()
-    scheduled = []
-    confirmations = []
-
-    async def send_confirmation(email, daily_time, unsubscribe_url):
-        confirmations.append((email, daily_time, unsubscribe_url))
-
-    app = create_app(
-        database=database, ingestion=IngestionService(database), ingest_token="secret",
-        allow_user_writes=True, update_delivery_schedule=scheduled.append,
-        send_subscription_confirmation=send_confirmation,
-        public_base_url="https://summary.example.com",
-    )
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.put(
-            "/api/v1/subscription",
-            json={"email": "reader@example.com", "daily_time": "21:15", "consent": True},
-        )
-        saved = await client.get("/api/v1/subscription")
-    assert response.status_code == 200
-    assert response.json() == {"status": "saved", "confirmation_sent": True}
-    assert saved.json()["email"] == "reader@example.com"
-    assert saved.json()["daily_time"] == "21:15"
-    assert saved.json()["active"] is True
-    assert saved.json()["consent_version"] == saved.json()["current_consent_version"]
-    assert saved.json()["consent_text"].startswith("I explicitly consent")
-    assert scheduled == ["21:15"]
-    assert confirmations[0][:2] == ("reader@example.com", "21:15")
-    assert confirmations[0][2].startswith(
-        "https://summary.example.com/api/v1/subscription/unsubscribe?token="
-    )
-    consent = database.email_consent_records()[0]
-    assert consent["email"] == "reader@example.com"
-    assert consent["source"] == "web_subscription_form"
-    assert consent["consented_at"] and consent["revoked_at"] is None
-
-
-@pytest.mark.asyncio
-async def test_subscription_requires_explicit_consent_and_token_unsubscribe_is_confirmed(tmp_path):
-    database = Database(tmp_path / "db.sqlite")
-    database.migrate()
-    confirmations = []
-
-    async def send_confirmation(email, daily_time, unsubscribe_url):
-        confirmations.append(unsubscribe_url)
-
-    app = create_app(
-        database=database, ingestion=IngestionService(database), ingest_token="secret",
-        allow_user_writes=True, send_subscription_confirmation=send_confirmation,
-    )
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        rejected = await client.put(
-            "/api/v1/subscription",
-            json={"email": "reader@example.com", "daily_time": "21:15", "consent": False},
-        )
-        accepted = await client.put(
-            "/api/v1/subscription",
-            json={"email": "reader@example.com", "daily_time": "21:15", "consent": True},
-        )
-        token = confirmations[0].split("token=", 1)[1]
-        landing = await client.get(f"/api/v1/subscription/unsubscribe?token={token}")
-        still_active = await client.get("/api/v1/subscription")
-        removed = await client.post(f"/api/v1/subscription/unsubscribe?token={token}")
-        inactive = await client.get("/api/v1/subscription")
-        reused = await client.post(f"/api/v1/subscription/unsubscribe?token={token}")
-    assert rejected.status_code == 422 and confirmations
-    assert accepted.status_code == 200
-    assert landing.status_code == 200 and "Stop daily summary emails?" in landing.text
-    assert still_active.json()["active"] is True
-    assert removed.status_code == 200 and "You have been unsubscribed" in removed.text
-    assert inactive.json()["active"] is False and inactive.json()["email"] == ""
-    assert reused.status_code == 400
-    assert database.email_consent_records()[0]["revoked_at"] is not None
-
-
-@pytest.mark.asyncio
-async def test_failed_confirmation_does_not_change_subscription(tmp_path):
-    database = Database(tmp_path / "db.sqlite")
-    database.migrate()
-    database.set_setting("subscription_email", "old@example.com")
-    database.set_setting("daily_email_time", "20:00")
-    scheduled = []
-
-    async def fail_confirmation(email, daily_time, unsubscribe_url):
-        raise RuntimeError("smtp unavailable")
-
-    app = create_app(
-        database=database, ingestion=IngestionService(database), ingest_token="secret",
-        allow_user_writes=True, update_delivery_schedule=scheduled.append,
-        send_subscription_confirmation=fail_confirmation,
-    )
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.put(
-            "/api/v1/subscription",
-            json={"email": "new@example.com", "daily_time": "21:15", "consent": True},
-        )
-        saved = await client.get("/api/v1/subscription")
-    assert response.status_code == 502
-    assert saved.json()["email"] == "old@example.com"
-    assert saved.json()["daily_time"] == "20:00"
-    assert saved.json()["active"] is False
-    assert database.email_consent_records() == []
-    assert scheduled == []
-
-
-@pytest.mark.asyncio
-async def test_mailjet_events_require_auth_and_are_idempotent(tmp_path):
-    database = Database(tmp_path / "db.sqlite")
-    database.migrate()
-    app = create_app(
-        database=database,
-        ingestion=IngestionService(database),
-        ingest_token="secret",
-        mailjet_webhook_username="mailjet-hook",
-        mailjet_webhook_password="hook-secret",
-    )
-    event = {
-        "event": "bounce",
-        "time": 1787880000,
-        "email": "reader@example.com",
-        "MessageID": 123,
-        "CustomID": "daily-123",
-    }
-    token = base64.b64encode(b"mailjet-hook:hook-secret").decode("ascii")
-    headers = {"Authorization": f"Basic {token}"}
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        denied = await client.post("/api/v1/mailjet/events", json=event)
-        first = await client.post("/api/v1/mailjet/events", json=event, headers=headers)
-        duplicate = await client.post("/api/v1/mailjet/events", json=event, headers=headers)
-    assert denied.status_code == 401
-    assert first.json() == {"status": "accepted", "received": 1, "stored": 1}
-    assert duplicate.json() == {"status": "accepted", "received": 1, "stored": 0}
-    with database.connect() as connection:
-        saved = connection.execute("SELECT * FROM mail_events").fetchall()
-    assert len(saved) == 1
-    assert saved[0]["event_type"] == "bounce"
-    assert saved[0]["delivery_key"] == "daily-123"
 
 
 @pytest.mark.asyncio
@@ -375,7 +230,7 @@ async def test_user_selects_synced_groups_sorted_by_latest_activity(tmp_path):
         choices = await client.get("/api/v1/qq/groups")
         saved = await client.put(
             "/api/v1/qq/groups",
-            json={"groups": [{"qq_group_id": "200", "type": "academic"}]},
+            json={"groups": [{"qq_group_id": "200", "summary_mode": "detailed"}]},
         )
         selected_activity = await client.post(
             "/api/v1/bridge/activity", headers=headers,
@@ -387,7 +242,8 @@ async def test_user_selects_synced_groups_sorted_by_latest_activity(tmp_path):
     assert [item["qq_group_id"] for item in choices.json()["items"]] == ["200", "100"]
     assert saved.json() == {"status": "saved", "selected": 1}
     assert selected_activity.json()["selected"] is True
-    assert database.configured_groups()[0]["type"] == "academic"
+    assert database.configured_groups()[0]["summary_mode"] == "detailed"
+    assert all("type" not in group for group in choices.json()["items"])
 
 
 @pytest.mark.asyncio
@@ -432,7 +288,123 @@ async def test_web_ui_is_user_facing_and_has_no_developer_config_endpoint(tmp_pa
     assert '<details class="message-group-card">' in page.text
     assert "Open this group to load its saved history" in page.text
     assert "NapCat" not in page.text
-    assert "API key" not in page.text
+    assert "My OpenAI-compatible API" in page.text
     assert page.headers["cache-control"] == "no-store"
     assert script.headers["cache-control"] == "no-store"
     assert developer_config.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_summary_mode_filter_uses_batch_mode_for_paging_and_polling(tmp_path):
+    app, database = build_client(tmp_path)
+    headers = {"Authorization": "Bearer secret"}
+    documents = ['{"qa_summary":"old"}', '{"mode":"brief","overview":"short"}',
+                 '{"mode":"detailed","overview":"long"}']
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        ids = []
+        for i, document in enumerate(documents, start=1):
+            message = payload() | {"qq_message_id": str(i), "sent_at": f"2026-08-10T10:00:0{i}Z"}
+            await client.post("/api/v1/messages", json=message, headers=headers)
+            ids.append(database.save_summary_batch(
+                group_id=1, messages=database.pending_messages(1), summary_json=document,
+                tags_json="[]", provider="test", model="test", attempts=1,
+            ))
+
+        async def page(mode, **params):
+            response = await client.get("/api/v1/summaries", params={"summary_mode": mode, **params})
+            response.raise_for_status()
+            return [(item["id"], item["summary_mode"]) for item in response.json()["items"]]
+
+        assert await page("brief", compact="true", limit=1) == [(ids[1], "brief")]
+        assert await page("detailed", limit=1) == [(ids[2], "detailed")]
+        assert await page("detailed", before_id=ids[2]) == [(ids[0], "detailed")]
+        assert (await client.get("/api/v1/summaries", params={"summary_mode": "course"})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_reading_room_tracks_read_status_and_exact_sources(tmp_path):
+    _, db = build_client(tmp_path)
+    db.sync_groups((GroupConfig("100", "Chat A", GroupType.COURSE),
+                    GroupConfig("200", "Chat B", GroupType.CASUAL)))
+    app = create_app(database=db, ingestion=IngestionService(db), ingest_token="secret", allow_user_writes=True)
+    headers = {"Authorization": "Bearer secret"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        batch_ids = []
+        for i, group in enumerate(["100", "200", "100"], start=1):
+            body = payload(group) | {"qq_message_id": str(i), "segments":[{"type":"text","data":{"text":f"Line {i}\nNext"}}]}
+            await client.post("/api/v1/messages", json=body, headers=headers)
+            gid = next(row["id"] for row in db.configured_groups() if row["qq_group_id"] == group)
+            batch_ids.append(db.save_summary_batch(group_id=gid, messages=db.pending_messages(gid),
+                summary_json='{"mode":"brief","overview":"Summary"}', tags_json="[]", provider="test", model="test", attempts=1))
+        groups = (await client.get("/api/v1/summaries/groups")).json()["items"]
+        assert {g["qq_group_id"]:g["unread"] for g in groups} == {"100":2,"200":1}
+        path = f"/api/v1/summaries/{batch_ids[0]}"
+        detail = (await client.get(path, params={"sources": "true"})).json()
+        assert [m["text"] for m in detail["messages"]] == ["Line 1\nNext"]
+        assert detail["read_at"] is None
+        assert (await client.put(path+"/read")).is_success
+        when = db.summary_detail(batch_ids[0])["read_at"]
+        assert (await client.put(path+"/read")).is_success
+        assert db.summary_detail(batch_ids[0])["read_at"] == when
+        for flag, expected in [("true", batch_ids[0]), ("false", batch_ids[2])]:
+            result = await client.get("/api/v1/summaries", params={"is_read":flag,"group_id":"100","summary_mode":"brief"})
+            assert [x["id"] for x in result.json()["items"]] == [expected]
+        with db.transaction() as connection:
+            connection.execute("DELETE FROM messages WHERE summary_batch_id=?", (batch_ids[0],))
+        assert (await client.get(path, params={"sources":"true"})).json()["messages"] == []
+        db.archive_summary_feed()
+        assert (await client.get(path, params={"sources":"true"})).status_code == 404
+        assert (await client.put(path+"/read")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_group_preference_is_scoped_and_revision_protected(tmp_path):
+    from app.summarizer.preferences import Preference
+    _, db = build_client(tmp_path)
+    db.sync_groups((GroupConfig("100", "A"), GroupConfig("200", "B")))
+    async def edit(previous, message):
+        return Preference(instructions=(previous["instructions"] + " " + message).strip(),research=True)
+    app = create_app(database=db,ingestion=IngestionService(db),ingest_token="secret",
+                     allow_user_writes=True,preference_editor=edit)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test") as c:
+        path = "/api/v1/groups/100/preference"
+        assert (await c.get(path)).json()["revision"]==0
+        r=await c.post(path,json={"message":"解释术语","revision":0})
+        assert r.json()=={"instructions":"解释术语","revision":1,"research":True}
+        assert (await c.post(path,json={"message":"旧请求","revision":0})).status_code==409
+        assert (await c.post(path,json={"message":"附出处","revision":1})).json()["instructions"]=="解释术语 附出处"
+        assert (await c.get("/api/v1/groups/200/preference")).json()["revision"]==0
+        assert (await c.get("/api/v1/groups/999/preference")).status_code==404
+
+
+@pytest.mark.asyncio
+async def test_filtered_reading_order_and_image_scope(tmp_path):
+    from fastapi.responses import Response
+
+    _, db = build_client(tmp_path)
+    db.sync_groups((GroupConfig("100", "A"), GroupConfig("200", "B")))
+
+    class Media:
+        async def original(self, source, index):
+            assert source["qq_group_id"] == "100" and source["qq_message_id"] == "2" and index == 1
+            return Response(b"original", media_type="image/png")
+
+    app = create_app(database=db, ingestion=IngestionService(db), ingest_token="secret", qq_media=Media())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        for i,(group, mode) in enumerate([("100","brief"),("100","brief"),("200","brief"),("100","detailed")], 1):
+            body = payload(group) | {"qq_message_id":str(i), "segments":[{"type":"image","data":{}}]*2}
+            await c.post("/api/v1/messages", json=body, headers={"Authorization":"Bearer secret"})
+            gid = next(g["id"] for g in db.configured_groups() if g["qq_group_id"] == group)
+            db.save_summary_batch(group_id=gid,messages=db.pending_messages(gid),summary_json='{"mode":"'+mode+'"}',
+                                  tags_json="[]",provider="test",model="test",attempts=1)
+        db.mark_summary_read(2)
+        detail = (await c.get("/api/v1/summaries/2?sources=true&navigation=true&group_id=100&summary_mode=brief")).json()
+        assert detail["reading_order"] == [2,1]
+        msg = detail["messages"][0]
+        assert msg["image_count"] == 2
+        route = f"/api/v1/summaries/2/messages/{msg['id']}/images"
+        assert (await c.get(route+"/1")).content == b"original"
+        assert (await c.get(route+"/2")).status_code == 404
+        assert (await c.get(route.replace("summaries/2","summaries/3")+"/0")).status_code == 404
+        db.archive_summary_feed()
+        assert (await c.get(route+"/1")).status_code == 404

@@ -5,6 +5,7 @@ from threading import Lock
 from urllib.parse import urlsplit
 
 import httpx
+import segno
 
 
 class QQLoginUnavailable(RuntimeError):
@@ -71,11 +72,14 @@ class NapCatWebUIGateway:
 
     def snapshot(self) -> dict[str, object]:
         data = self._post("/QQLogin/CheckLoginStatus")
+        qr_code = str(data.get("qrcodeurl") or "")
+        if qr_code.startswith(("https://", "http://")):
+            qr_code = segno.make_qr(qr_code).png_data_uri(scale=6, border=4)
         return {
             "available": True,
             "logged_in": bool(data.get("isLogin")),
             "offline": bool(data.get("isOffline")),
-            "qr_code": str(data.get("qrcodeurl") or ""),
+            "qr_code": qr_code,
             "error": str(data.get("loginError") or ""),
         }
 

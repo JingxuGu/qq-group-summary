@@ -1,0 +1,10 @@
+[Unit]
+Description=Folio workspace provisioning socket
+[Socket]
+ListenStream=/run/folio-provision.sock
+SocketMode=0600
+SocketUser=jingxugu
+Accept=yes
+MaxConnections=4
+[Install]
+WantedBy=sockets.target

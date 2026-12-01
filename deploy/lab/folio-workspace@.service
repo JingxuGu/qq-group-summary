@@ -1,0 +1,18 @@
+[Unit]
+Description=Folio personal workspace %i
+After=network.target
+[Service]
+User=jingxugu
+WorkingDirectory=/home/jingxugu/qq-group-summary
+Environment=FOLIO_ACCOUNTS_DIR=/home/jingxugu/qq-group-summary/data/accounts
+Environment=FOLIO_ACCOUNT_ID=%i
+Environment=QQ_DAILY_CONFIG=/home/jingxugu/qq-group-summary/data/accounts/workspaces/%i/config.yaml
+ExecStart=/home/jingxugu/qq-group-summary/.venv/bin/python -m app.main
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home/jingxugu/qq-group-summary/data/accounts/workspaces/%i
+[Install]
+WantedBy=multi-user.target

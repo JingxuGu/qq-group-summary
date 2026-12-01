@@ -15,7 +15,6 @@ def run() -> None:
     subparsers.add_parser("init-db", help="create/update the database and synchronize groups")
     summarize = subparsers.add_parser("summarize", help="run stage summaries once")
     summarize.add_argument("--force", action="store_true", help="include groups below normal thresholds")
-    subparsers.add_parser("send-digest", help="force pending summaries and send one digest")
     subparsers.add_parser("cleanup", help="remove expired messages that already have summaries")
     args = parser.parse_args()
 
@@ -25,9 +24,6 @@ def run() -> None:
     elif args.command == "summarize":
         ids = asyncio.run(runtime.summarizer.summarize_due_groups(force=args.force))
         print(f"created summary batches: {ids}")
-    elif args.command == "send-digest":
-        result = asyncio.run(runtime.digest.deliver())
-        print(f"delivery result: {result.reason}, id={result.delivery_id}")
     elif args.command == "cleanup":
         from datetime import timedelta
 

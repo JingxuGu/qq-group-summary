@@ -6,6 +6,11 @@ from enum import StrEnum
 from typing import Any
 
 
+class SummaryMode(StrEnum):
+    BRIEF = "brief"
+    DETAILED = "detailed"
+
+
 class GroupType(StrEnum):
     COURSE = "course"
     ACADEMIC = "academic"
@@ -61,4 +66,4 @@ class StoredMessage:
     url: str | None
     sent_at: datetime
     received_at: datetime
-
+    image_ocr: str | None = None

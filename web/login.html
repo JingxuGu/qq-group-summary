@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in · Folio</title>
+<link rel="stylesheet" href="/ui/assets/styles.css"><script defer src="/ui/assets/login.js"></script>
+</head><body><main class="auth-page">
+<section class="login-box" aria-labelledby="heading">
+  <a class="brand" href="/">Folio.</a>
+  <h1 id="heading">Sign in</h1>
+  <p id="auth-intro">Use your Folio website account.</p>
+  <form id="login">
+    <label>Username<input id="username" required autocomplete="username" maxlength="32" autocapitalize="none" spellcheck="false"></label>
+    <label id="code-field" hidden>One-time recovery code<input id="code" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128" disabled></label>
+    <label><span id="password-label">Folio password</span><input id="password" type="password" required autocomplete="current-password" maxlength="128"></label>
+    <label id="confirm-field" hidden>Confirm password<input id="confirm" type="password" autocomplete="new-password" disabled></label>
+    <button class="primary" id="submit" type="submit">Sign in</button>
+    <p id="result" role="status"></p>
+  </form>
+  <nav class="auth-links" aria-label="Account options">
+    <a id="to-register" href="/register">Create an account</a>
+    <a id="to-login" href="/login" hidden>Back to sign in</a>
+    <a id="to-reset" href="/login?mode=reset">Forgot password?</a>
+  </nav>
+</section>
+</main></body></html>
